@@ -3,7 +3,6 @@
 import confetti from "canvas-confetti"
 import { motion } from "framer-motion"
 import { FileType, Moon, PaletteIcon, Plus, Sun, Type, Upload, X } from "lucide-react"
-import Image from "next/image"
 import type React from "react"
 import { useCallback, useState } from "react"
 import { toast } from "sonner"
@@ -14,9 +13,15 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
+import { UnoptimizedImage } from "@/components/unoptimized-image"
+import type { IconNameOption } from "@/hooks/use-submissions"
 import { pb } from "@/lib/pb"
+import type { SubmissionInput } from "@/lib/submission-service"
+import type { SubmissionVariant } from "@/lib/submission-variants"
+import { submitProposal } from "@/lib/submit-proposal"
 import { formatIconName } from "@/lib/utils"
 import { MagicCard } from "./magicui/magic-card"
+import { MagicCardPointerProvider } from "./magicui/magic-card-pointer"
 import { Badge } from "./ui/badge"
 
 interface VariantFile {
@@ -24,6 +29,14 @@ interface VariantFile {
 	preview: string
 	type: "base" | "light" | "dark" | "wordmark-light" | "wordmark-dark"
 	label: string
+}
+
+const VARIANT_FIELDS: Record<VariantFile["type"], SubmissionVariant> = {
+	base: "base",
+	light: "light",
+	dark: "dark",
+	"wordmark-light": "wordmark_light",
+	"wordmark-dark": "wordmark_dark",
 }
 
 interface EditableIconData {
@@ -149,9 +162,15 @@ function VariantCard({ variant, onRemove, canRemove }: VariantCardProps) {
 				<div className="flex flex-col items-center p-4 transition-all">
 					<Tooltip>
 						<TooltipTrigger asChild>
-							<div className="relative w-28 h-28 mb-3 rounded-xl overflow-hidden">
+							<div className="relative flex h-28 w-28 items-center justify-center mb-3 rounded-xl overflow-hidden">
 								<div className="absolute inset-0 border-2 border-primary/20 rounded-xl z-10" />
-								<Image src={variant.preview} alt={`${variant.label} preview`} fill className="object-contain p-4" />
+								<UnoptimizedImage
+									src={variant.preview}
+									alt={`${variant.label} preview`}
+									width={88}
+									height={88}
+									className="max-h-full max-w-full object-contain p-4"
+								/>
 							</div>
 						</TooltipTrigger>
 						<TooltipContent>
@@ -174,6 +193,7 @@ type EditableIconDetailsProps = {
 
 export function EditableIconDetails({ onSubmit, initialData }: EditableIconDetailsProps) {
 	const [iconName, setIconName] = useState(initialData?.iconName || "")
+	const [selectedIcon, setSelectedIcon] = useState<IconNameOption | null>(null)
 	const [variants, setVariants] = useState<VariantFile[]>(initialData?.variants || [])
 	const [categories, setCategories] = useState<string[]>(initialData?.categories || [])
 	const [aliases, setAliases] = useState<string[]>(initialData?.aliases || [])
@@ -286,59 +306,17 @@ export function EditableIconDetails({ onSubmit, initialData }: EditableIconDetai
 		}
 
 		try {
-			// Prepare submission data
-			const assetFiles: File[] = []
-			const extras: any = {
+			const assets: SubmissionInput["assets"] = {}
+			for (const variant of variants) assets[VARIANT_FIELDS[variant.type]] = variant.file
+
+			await submitProposal({
+				name: iconName,
+				description: "",
 				aliases,
 				categories,
-				base: baseVariant.file.name.split(".").pop() || "svg",
-			}
-
-			// Add base variant
-			assetFiles.push(baseVariant.file)
-
-			// Check for color variants (light/dark)
-			const lightVariant = variants.find((v) => v.type === "light")
-			const darkVariant = variants.find((v) => v.type === "dark")
-
-			if (lightVariant || darkVariant) {
-				extras.colors = {}
-				if (lightVariant) {
-					extras.colors.light = lightVariant.file.name
-					assetFiles.push(lightVariant.file)
-				}
-				if (darkVariant) {
-					extras.colors.dark = darkVariant.file.name
-					assetFiles.push(darkVariant.file)
-				}
-			}
-
-			// Check for wordmark variants
-			const wordmarkLight = variants.find((v) => v.type === "wordmark-light")
-			const wordmarkDark = variants.find((v) => v.type === "wordmark-dark")
-
-			if (wordmarkLight || wordmarkDark) {
-				extras.wordmark = {}
-				if (wordmarkLight) {
-					extras.wordmark.light = wordmarkLight.file.name
-					assetFiles.push(wordmarkLight.file)
-				}
-				if (wordmarkDark) {
-					extras.wordmark.dark = wordmarkDark.file.name
-					assetFiles.push(wordmarkDark.file)
-				}
-			}
-
-			// Create submission
-			const submissionData = {
-				name: iconName,
-				assets: assetFiles,
-				created_by: pb.authStore.record?.id,
-				status: "pending",
-				extras: extras,
-			}
-
-			await pb.collection("submissions").create(submissionData)
+				targetSubmission: selectedIcon?.submissionId ?? "",
+				assets,
+			})
 
 			// Revalidate Next.js cache for community pages
 			await revalidateAllSubmissions()
@@ -350,6 +328,7 @@ export function EditableIconDetails({ onSubmit, initialData }: EditableIconDetai
 
 			// Reset form
 			setIconName("")
+			setSelectedIcon(null)
 			setVariants([])
 			setCategories([])
 			setAliases([])
@@ -387,7 +366,7 @@ export function EditableIconDetails({ onSubmit, initialData }: EditableIconDetai
 
 	return (
 		<form onSubmit={handleSubmit}>
-			<main className="container mx-auto pt-12 pb-14 px-4 sm:px-6 lg:px-8">
+			<div className="container mx-auto pt-12 pb-14 px-4 sm:px-6 lg:px-8">
 				<div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
 					{/* Left Column - Icon Info & Metadata */}
 					<div className="lg:col-span-1">
@@ -395,14 +374,14 @@ export function EditableIconDetails({ onSubmit, initialData }: EditableIconDetai
 							<CardHeader className="pb-4">
 								<div className="flex flex-col items-center">
 									{baseVariant ? (
-										<div className="relative w-32 h-32 rounded-xl overflow-hidden border flex items-center justify-center p-3">
-											<Image
+										<div className="relative flex h-32 w-32 items-center justify-center rounded-xl overflow-hidden border p-3">
+											<UnoptimizedImage
 												src={baseVariant.preview}
 												priority
 												width={96}
 												height={96}
 												alt={`${formattedIconName} icon preview`}
-												className="w-full h-full object-contain"
+												className="max-h-full max-w-full object-contain"
 											/>
 										</div>
 									) : (
@@ -414,7 +393,7 @@ export function EditableIconDetails({ onSubmit, initialData }: EditableIconDetai
 										<Label htmlFor="icon-name" className="text-sm font-medium mb-2 block">
 											Icon Name
 										</Label>
-										<IconNameCombobox value={iconName} onValueChange={setIconName} />
+										<IconNameCombobox value={iconName} onValueChange={setIconName} onIconSelected={setSelectedIcon} />
 									</div>
 								</div>
 							</CardHeader>
@@ -517,7 +496,7 @@ export function EditableIconDetails({ onSubmit, initialData }: EditableIconDetai
 											Icon Variants
 										</h3>
 										<p className="text-sm text-muted-foreground mb-4">Upload your icon files. Base icon is required.</p>
-										<div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+										<MagicCardPointerProvider className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
 											{variants.map((variant, index) => (
 												<VariantCard
 													key={index}
@@ -527,7 +506,7 @@ export function EditableIconDetails({ onSubmit, initialData }: EditableIconDetai
 												/>
 											))}
 											<AddVariantCard onAddVariant={handleAddVariant} existingTypes={variants.map((v) => v.type)} />
-										</div>
+										</MagicCardPointerProvider>
 									</div>
 
 									{/* Help Text */}
@@ -628,6 +607,7 @@ export function EditableIconDetails({ onSubmit, initialData }: EditableIconDetai
 											className="w-full"
 											onClick={() => {
 												setIconName("")
+												setSelectedIcon(null)
 												setVariants([])
 												setCategories([])
 												setAliases([])
@@ -642,7 +622,7 @@ export function EditableIconDetails({ onSubmit, initialData }: EditableIconDetai
 						</Card>
 					</div>
 				</div>
-			</main>
+			</div>
 		</form>
 	)
 }

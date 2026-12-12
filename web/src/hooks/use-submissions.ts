@@ -2,8 +2,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { triggerAddIconWorkflow, triggerBulkAddIconWorkflow } from "@/app/actions/github"
 import { revalidateAllSubmissions } from "@/app/actions/submissions"
-import { getAllIcons } from "@/lib/api"
-import { pb, type Submission } from "@/lib/pb"
+import { METADATA_URL } from "@/constants"
+import { getPocketBaseUrl, pb, type Submission } from "@/lib/pb"
 
 // Query key factory
 export const submissionKeys = {
@@ -49,16 +49,10 @@ export function useApproveSubmission() {
 				},
 			)
 		},
-		onSuccess: async (_data) => {
-			// Invalidate and refetch submissions
+		onSuccess: async () => {
 			queryClient.invalidateQueries({ queryKey: submissionKeys.lists() })
-
-			// Revalidate Next.js cache for community pages
 			await revalidateAllSubmissions()
-
-			toast.success("Submission approved", {
-				description: "The submission has been approved successfully",
-			})
+			toast.success("Submission approved")
 		},
 		onError: (error: any) => {
 			console.error("Error approving submission:", error)
@@ -71,41 +65,104 @@ export function useApproveSubmission() {
 	})
 }
 
-// Bulk approve submissions mutation (chains approvals sequentially)
 export function useBulkApproveSubmissions() {
 	const queryClient = useQueryClient()
 
 	return useMutation({
 		mutationFn: async ({ submissionIds, adminComment }: { submissionIds: string[]; adminComment?: string }) => {
-			const results = []
-			for (const submissionId of submissionIds) {
-				const result = await pb.collection("submissions").update(
-					submissionId,
-					{
-						status: "approved",
-						approved_by: pb.authStore.record?.id || "",
-						admin_comment: adminComment || "",
-					},
-					{
-						requestKey: null,
-					},
-				)
-				results.push(result)
+			const results = await Promise.allSettled(
+				submissionIds.map((submissionId) =>
+					pb.collection("submissions").update(
+						submissionId,
+						{
+							status: "approved",
+							approved_by: pb.authStore.record?.id || "",
+							admin_comment: adminComment || "",
+						},
+						{ requestKey: null },
+					),
+				),
+			)
+			const fulfilled = results.filter((r) => r.status === "fulfilled")
+			const rejected = results.filter((r) => r.status === "rejected")
+			if (rejected.length > 0 && fulfilled.length === 0) {
+				throw new Error(`All ${rejected.length} approvals failed`)
 			}
-			return results
+			return { fulfilled: fulfilled.length, rejected: rejected.length, total: results.length }
 		},
-		onSuccess: async (_data, variables) => {
+		onSuccess: async (data) => {
 			queryClient.invalidateQueries({ queryKey: submissionKeys.lists() })
 			await revalidateAllSubmissions()
-
-			toast.success(`${variables.submissionIds.length} submission${variables.submissionIds.length > 1 ? "s" : ""} approved`, {
-				description: "All selected submissions have been approved successfully",
-			})
+			if (data.rejected > 0) {
+				toast.warning(`${data.fulfilled} of ${data.total} submissions approved, ${data.rejected} failed`)
+			} else {
+				toast.success(`${data.total} submission${data.total > 1 ? "s" : ""} approved`)
+			}
 		},
 		onError: (error: any) => {
 			console.error("Error bulk approving submissions:", error)
 			if (!error.message?.includes("autocancelled") && !error.name?.includes("AbortError")) {
 				toast.error("Failed to approve submissions", {
+					description: error.message || "An error occurred",
+				})
+			}
+		},
+	})
+}
+
+export function useBulkRejectSubmissions() {
+	const queryClient = useQueryClient()
+
+	return useMutation({
+		mutationFn: async ({ submissionIds, adminComment }: { submissionIds: string[]; adminComment?: string }) => {
+			const authToken = pb.authStore.token
+			if (!authToken) {
+				throw new Error("Not authenticated")
+			}
+
+			const batchId = crypto.randomUUID()
+			const results = await Promise.allSettled(
+				submissionIds.map((submissionId) =>
+					pb.collection("submissions").update(
+						submissionId,
+						{
+							status: "rejected",
+							approved_by: pb.authStore.record?.id || "",
+							admin_comment: adminComment || "",
+						},
+						{ headers: { "X-Bulk-Reject-Id": batchId }, requestKey: null },
+					),
+				),
+			)
+
+			const fulfilled = results.filter((r) => r.status === "fulfilled")
+			const rejected = results.filter((r) => r.status === "rejected")
+			if (rejected.length > 0 && fulfilled.length === 0) {
+				throw new Error(`All ${rejected.length} rejections failed`)
+			}
+
+			const flushResponse = await fetch(`${getPocketBaseUrl()}/api/submissions/bulk-rejection-email`, {
+				method: "POST",
+				headers: { Authorization: authToken, "X-Bulk-Reject-Id": batchId },
+			})
+
+			return { emailFailed: !flushResponse.ok, fulfilled: fulfilled.length, rejected: rejected.length, total: results.length }
+		},
+		onSuccess: async (data) => {
+			queryClient.invalidateQueries({ queryKey: submissionKeys.lists() })
+			await revalidateAllSubmissions()
+			if (data.emailFailed) {
+				toast.warning(`${data.fulfilled} submission${data.fulfilled > 1 ? "s" : ""} rejected, but the summary email failed`)
+			} else if (data.rejected > 0) {
+				toast.warning(`${data.fulfilled} of ${data.total} submissions rejected, ${data.rejected} failed`)
+			} else {
+				toast.success(`${data.total} submission${data.total > 1 ? "s" : ""} rejected`)
+			}
+		},
+		onError: (error: any) => {
+			console.error("Error bulk rejecting submissions:", error)
+			if (!error.message?.includes("autocancelled") && !error.name?.includes("AbortError")) {
+				toast.error("Failed to reject submissions", {
 					description: error.message || "An error occurred",
 				})
 			}
@@ -132,15 +189,9 @@ export function useRejectSubmission() {
 			)
 		},
 		onSuccess: async () => {
-			// Invalidate and refetch submissions
 			queryClient.invalidateQueries({ queryKey: submissionKeys.lists() })
-
-			// Revalidate Next.js cache for community pages
 			await revalidateAllSubmissions()
-
-			toast.success("Submission rejected", {
-				description: "The submission has been rejected",
-			})
+			toast.success("Submission rejected")
 		},
 		onError: (error: any) => {
 			console.error("Error rejecting submission:", error)
@@ -161,6 +212,7 @@ export interface IconNameOption {
 	value: string
 	source: IconSource
 	status?: IconStatus
+	submissionId?: string
 }
 
 // Fetch existing icon names for the combobox + the metadata.json file
@@ -168,13 +220,17 @@ export function useExistingIconNames() {
 	return useQuery({
 		queryKey: ["existing-icon-names"],
 		queryFn: async (): Promise<IconNameOption[]> => {
-			const records = await pb.collection("community_gallery").getFullList<{ name: string; status: string }>({
-				fields: "name,status",
-				sort: "name",
+			const records = await pb.collection("community_gallery").getFullList<{ id: string; name: string; status: IconStatus }>({
+				fields: "id,name,status",
+				sort: "-created,-id",
 				requestKey: null,
 			})
 
-			const metadata = await getAllIcons()
+			const metadataResponse = await fetch(METADATA_URL)
+			if (!metadataResponse.ok) {
+				throw new Error("Failed to load icon metadata")
+			}
+			const metadata = (await metadataResponse.json()) as Record<string, unknown>
 			const metadataNames = Object.keys(metadata)
 
 			const iconMap = new Map<string, IconNameOption>()
@@ -187,23 +243,18 @@ export function useExistingIconNames() {
 				})
 			}
 
-			for (const record of records) {
-				const existing = iconMap.get(record.name)
-				if (existing) {
-					if (record.status === "pending" || record.status === "approved" || record.status === "rejected") {
-						existing.status = record.status as IconStatus
-					}
-				} else {
-					iconMap.set(record.name, {
+			return [
+				...iconMap.values(),
+				...records.map(
+					(record): IconNameOption => ({
 						label: record.name,
 						value: record.name,
 						source: "community",
-						status: record.status as IconStatus,
-					})
-				}
-			}
-
-			return Array.from(iconMap.values()).sort((a, b) => a.label.localeCompare(b.label))
+						status: record.status,
+						submissionId: record.id,
+					}),
+				),
+			].sort((a, b) => a.label.localeCompare(b.label))
 		},
 		staleTime: 5 * 60 * 1000, // 5 minutes
 		retry: false,
@@ -255,7 +306,6 @@ export function useAuth() {
 export function useTriggerWorkflow() {
 	return useMutation({
 		mutationFn: async ({ submissionId, dryRun = false }: { submissionId: string; dryRun?: boolean }) => {
-			// Get the auth token from the client-side PocketBase instance
 			const authToken = pb.authStore.token
 			if (!authToken) {
 				throw new Error("Not authenticated")

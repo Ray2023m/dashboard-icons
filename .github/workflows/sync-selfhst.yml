@@ -1,0 +1,34 @@
+name: Sync selfh.st icons
+
+on:
+  schedule:
+    - cron: "0 5 * * *"
+  workflow_dispatch:
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+
+      - name: Install dependencies
+        run: cd web && bun install --frozen-lockfile
+
+      - name: Fetch selfh.st manifests
+        run: |
+          cd web
+          mkdir -p data/sources/selfhst
+          curl -fsSL https://raw.githubusercontent.com/selfhst/icons/main/index.json -o data/sources/selfhst/index.json
+          curl -fsSL https://raw.githubusercontent.com/selfhst/icons/main/index-consolidated.json -o data/sources/selfhst/index-consolidated.json
+          curl -fsSL https://raw.githubusercontent.com/selfhst/icons/main/tags.json -o data/sources/selfhst/tags.json
+
+      - name: Import external icons
+        env:
+          NEXT_PUBLIC_POCKETBASE_URL: ${{ secrets.PB_URL }}
+          PB_ADMIN: ${{ secrets.PB_ADMIN }}
+          PB_ADMIN_PASS: ${{ secrets.PB_ADMIN_PASS }}
+        run: cd web && bun run scripts/import-selfhst.ts

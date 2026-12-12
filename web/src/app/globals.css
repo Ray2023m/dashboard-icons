@@ -21,6 +21,10 @@
 	--color-accent-foreground: var(--accent-foreground);
 	--color-destructive: var(--destructive);
 	--color-destructive-foreground: var(--destructive-foreground);
+	--color-success: var(--success);
+	--color-warning: var(--warning);
+	--color-info: var(--info);
+	--color-community: var(--community);
 	--color-border: var(--border);
 	--color-input: var(--input);
 	--color-ring: var(--ring);
@@ -185,12 +189,18 @@
 	--popover-foreground: oklch(0.1884 0.0128 248.5103);
 	--primary: oklch(0.6723 0.1606 244.9955);
 	--primary-foreground: oklch(1 0 0);
+	--secondary: oklch(0.9622 0.0035 248.5103);
+	--secondary-foreground: oklch(0.1884 0.0128 248.5103);
 	--muted: oklch(0.98 0 247.84);
 	--muted-foreground: oklch(0.55 0.02 264.36);
 	--accent: oklch(0.9392 0.0166 250.8453);
 	--accent-foreground: oklch(0.6723 0.1606 244.9955);
 	--destructive: oklch(0.6188 0.2376 25.7658);
 	--destructive-foreground: oklch(1 0 0);
+	--success: oklch(0.627 0.194 149.214);
+	--warning: oklch(0.666 0.179 58.318);
+	--info: oklch(0.546 0.245 262.881);
+	--community: oklch(0.558 0.288 302.321);
 	--border: oklch(0.9317 0.0118 231.6594);
 
 	--input: oklch(0.9809 0.0025 228.7836);
@@ -219,6 +229,8 @@
 	--shadow-2xl: 0px 2px 0px 0px hsl(202.8169 89.1213% 53.1373% / 0);
 
 	--magic-gradient-color: oklch(0.6723 0.1606 244.9955 / 15%);
+	--magic-border-from: #1e9df1;
+	--magic-border-to: #8ed0f9;
 
 	--ring: oklch(0.6818 0.1584 243.354);
 
@@ -272,6 +284,10 @@
 	--accent-foreground: oklch(0.6448 0.229 20.4673);
 	--destructive: oklch(0.6188 0.2376 25.7658);
 	--destructive-foreground: oklch(1 0 0);
+	--success: oklch(0.723 0.219 149.579);
+	--warning: oklch(0.795 0.184 86.047);
+	--info: oklch(0.707 0.165 254.624);
+	--community: oklch(0.714 0.203 305.504);
 	--border: oklch(0.38 0.03 269.73);
 
 	--input: oklch(0.302 0.0288 244.8244);
@@ -300,6 +316,8 @@
 	--shadow-2xl: 0px 2px 0px 0px hsl(202.8169 89.1213% 53.1373% / 0);
 
 	--magic-gradient-color: oklch(0.67 0.2 23.8 / 15%);
+	--magic-border-from: #ffb3c1;
+	--magic-border-to: #ff75a0;
 
 	--radius: 0.3rem;
 
@@ -333,6 +351,19 @@
 	body {
 		@apply bg-background text-foreground;
 		letter-spacing: var(--tracking-normal);
+	}
+	button:not(:disabled),
+	[role="button"]:not([aria-disabled="true"]),
+	[role="option"]:not([aria-disabled="true"]),
+	[role="tab"],
+	[role="menuitem"],
+	[role="checkbox"],
+	[role="switch"],
+	[role="radio"],
+	label[for],
+	summary,
+	select {
+		cursor: pointer;
 	}
 }
 

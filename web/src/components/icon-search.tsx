@@ -1,20 +1,17 @@
 "use client"
 
 import { ArrowDownAZ, ArrowUpZA, Calendar, Filter, Search, SortAsc, X } from "lucide-react"
-import { usePathname, useRouter, useSearchParams } from "next/navigation"
-import { useTheme } from "next-themes"
+import { useSearchParams } from "next/navigation"
 import posthog from "posthog-js"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { AddMcpButton } from "@/components/add-mcp-button"
 import { AddToSearchBarButton } from "@/components/add-to-search-bar-button"
 import { VirtualizedIconsGrid } from "@/components/icon-grid"
 import { IconSubmissionContent } from "@/components/icon-submission-form"
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
 	DropdownMenu,
-	DropdownMenuCheckboxItem,
 	DropdownMenuContent,
-	DropdownMenuItem,
 	DropdownMenuLabel,
 	DropdownMenuRadioGroup,
 	DropdownMenuRadioItem,
@@ -23,55 +20,138 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Separator } from "@/components/ui/separator"
-import { filterAndSortIcons, normalizeForSearch, type SortOption } from "@/lib/utils"
-import type { IconSearchProps } from "@/types/icons"
+import { UnoptimizedImage } from "@/components/unoptimized-image"
+import { DASHBOARD_ICONS_ICON, EXTERNAL_SOURCE_IDS, EXTERNAL_SOURCES, type ExternalSourceId } from "@/constants"
+import type { IconVariantMatch } from "@/lib/icons/variants"
+import { cn, filterAndSortIcons, findMatchedVariant, formatIconName, normalizeForSearch, type SortOption } from "@/lib/utils"
+import type { IconSearchEntry, IconSearchProps } from "@/types/icons"
+
+type SourceFilter = "all" | "native" | ExternalSourceId
+
+type BrowseUpdate = {
+	sort?: SortOption
+	source?: SourceFilter
+	removeCategory?: string
+	reset?: boolean
+}
+
+function parseSortOption(value: string | null): SortOption | null {
+	switch (value) {
+		case "alphabetical-asc":
+		case "alphabetical-desc":
+		case "newest":
+		case "relevance":
+			return value
+		default:
+			return null
+	}
+}
+
+function parseSourceFilter(value: string | null): SourceFilter {
+	if (value === "native") return value
+	if (value && EXTERNAL_SOURCE_IDS.some((sourceId) => sourceId === value)) return value as ExternalSourceId
+	return "all"
+}
+
+function readCategories(params: URLSearchParams): string[] {
+	const categories = new Map<string, string>()
+	for (const value of params.getAll("category")) {
+		const category = value.trim()
+		const key = category.toLowerCase()
+		if (category && !categories.has(key)) categories.set(key, category)
+	}
+	return Array.from(categories.values())
+}
+
+function updateResults(query: string, { sort, source, removeCategory, reset }: BrowseUpdate = {}) {
+	const url = new URL(window.location.href)
+	const categories = readCategories(url.searchParams)
+	const params = new URLSearchParams()
+	if (!reset) {
+		const nextSource = source ?? parseSourceFilter(url.searchParams.get("source"))
+		const nextSort = sort ?? parseSortOption(url.searchParams.get("sort"))
+		if (query) params.set("q", query)
+		if (nextSource !== "all") params.set("source", nextSource)
+		if (nextSort) params.set("sort", nextSort)
+		for (const category of categories) {
+			if (category !== removeCategory) params.append("category", category)
+		}
+	}
+
+	url.search = params.toString()
+	if (url.href === window.location.href) return
+	if (removeCategory || (reset && categories.length > 0)) window.history.pushState(null, "", url)
+	else window.history.replaceState(null, "", url)
+}
+
+function getResultsStatus(count: number): string {
+	if (count === 0) return "No icons found."
+	if (count === 1) return "Found 1 icon."
+	return `Found ${count} icons.`
+}
+
+function getIconsForSource(icons: IconSearchEntry[], source: SourceFilter) {
+	if (source === "all") return icons
+	return icons.filter((icon) => icon.source === source)
+}
 
 export function IconSearch({ icons }: IconSearchProps) {
 	const searchParams = useSearchParams()
-	const initialQuery = searchParams.get("q")
-	const initialCategories = searchParams.getAll("category")
-	const initialSort = (searchParams.get("sort") as SortOption) || "relevance"
-	const router = useRouter()
-	const pathname = usePathname()
-	const [searchQuery, setSearchQuery] = useState(initialQuery ?? "")
-	const [debouncedQuery, setDebouncedQuery] = useState(initialQuery ?? "")
-	const [selectedCategories, setSelectedCategories] = useState<string[]>(initialCategories ?? [])
-	const [sortOption, setSortOption] = useState<SortOption>(initialSort)
-	const timeoutRef = useRef<NodeJS.Timeout | null>(null)
-	const noIconsFoundTimeoutRef = useRef<NodeJS.Timeout | null>(null)
-	const { resolvedTheme } = useTheme()
-	const [isLazyRequestSubmitted, setIsLazyRequestSubmitted] = useState(false)
+	const debouncedQuery = searchParams.get("q") ?? ""
+	const explicitSort = parseSortOption(searchParams.get("sort"))
+	const sortOption = explicitSort ?? "newest"
+	const sourceFilter = parseSourceFilter(searchParams.get("source"))
+	const categories = useMemo(() => readCategories(searchParams), [searchParams])
+	const [queryDraft, setQueryDraft] = useState<string | null>(null)
+	const searchQuery = queryDraft ?? debouncedQuery
+	const sortButtonRef = useRef<HTMLButtonElement>(null)
+	const pendingSearchRef = useRef<{ timeout: ReturnType<typeof setTimeout>; url: string } | null>(null)
+	const noIconsFoundTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+	const cancelPendingSearch = useCallback(() => {
+		if (pendingSearchRef.current === null) return
+		clearTimeout(pendingSearchRef.current.timeout)
+		pendingSearchRef.current = null
+	}, [])
 
 	useEffect(() => {
-		const timer = setTimeout(() => {
-			setDebouncedQuery(searchQuery)
-		}, 200)
+		const url = new URL(window.location.href)
+		if (url.searchParams.toString() !== searchParams.toString()) return
+		// Next.js can reflect an earlier history write while the next query is pending.
+		if (pendingSearchRef.current?.url === url.href) return
+		cancelPendingSearch()
+		setQueryDraft(null)
+	}, [cancelPendingSearch, searchParams])
 
-		return () => clearTimeout(timer)
-	}, [searchQuery])
-
-	// Extract all unique categories (normalized to lowercase)
-	const allCategories = useMemo(() => {
-		const categories = new Set<string>()
-		for (const icon of icons) {
-			for (const category of icon.data.categories) {
-				categories.add(category.toLowerCase())
-			}
+	useEffect(() => {
+		const cancelSearchForNavigation = () => {
+			if (pendingSearchRef.current === null) return
+			cancelPendingSearch()
+			setQueryDraft(null)
 		}
-		return Array.from(categories).sort()
-	}, [icons])
+		const restoreSearch = () => {
+			cancelPendingSearch()
+			setQueryDraft(new URLSearchParams(window.location.search).get("q") ?? "")
+		}
+		// A history write during a route transition can supersede that transition.
+		window.addEventListener("dashboard-icons:navigation-start", cancelSearchForNavigation)
+		window.addEventListener("popstate", restoreSearch)
+		return () => {
+			window.removeEventListener("dashboard-icons:navigation-start", cancelSearchForNavigation)
+			window.removeEventListener("popstate", restoreSearch)
+		}
+	}, [cancelPendingSearch])
 
 	// Find matched aliases for display purposes
 	const matchedAliases = useMemo(() => {
-		if (!searchQuery.trim()) return {}
+		if (!debouncedQuery.trim()) return {}
 
-		const q = searchQuery.toLowerCase()
-		const qNormalized = normalizeForSearch(searchQuery)
+		const q = debouncedQuery.toLowerCase()
+		const qNormalized = normalizeForSearch(debouncedQuery)
 		const matches: Record<string, string> = {}
 
 		for (const { name, data } of icons) {
 			const nameNormalized = normalizeForSearch(name)
-			// If name doesn't match (including normalized), but an alias does, store the first matching alias
 			if (!name.toLowerCase().includes(q) && !nameNormalized.includes(qNormalized)) {
 				const matchingAlias = data.aliases.find((alias) => {
 					const aliasLower = alias.toLowerCase()
@@ -85,96 +165,76 @@ export function IconSearch({ icons }: IconSearchProps) {
 		}
 
 		return matches
-	}, [icons, searchQuery])
+	}, [icons, debouncedQuery])
 
-	// Use useMemo for filtered icons with debounced query
 	const filteredIcons = useMemo(() => {
 		return filterAndSortIcons({
-			icons,
+			icons: getIconsForSource(icons, sourceFilter),
 			query: debouncedQuery,
-			categories: selectedCategories,
+			categories,
 			sort: sortOption,
 		})
-	}, [icons, debouncedQuery, selectedCategories, sortOption])
+	}, [icons, debouncedQuery, categories, sortOption, sourceFilter])
 
-	const updateResults = useCallback(
-		(query: string, categories: string[], sort: SortOption) => {
-			const params = new URLSearchParams()
-			if (query) params.set("q", query)
+	const matchedVariants = useMemo(() => {
+		const matches = new Map<IconSearchEntry, IconVariantMatch>()
+		for (const icon of filteredIcons) {
+			const variant = findMatchedVariant(icon, debouncedQuery)
+			if (variant) matches.set(icon, variant)
+		}
+		return matches
+	}, [filteredIcons, debouncedQuery])
 
-			// Clear existing category params and add new ones
-			for (const category of categories) {
-				params.append("category", category)
-			}
+	function handleSearch(query: string) {
+		setQueryDraft(query)
+		cancelPendingSearch()
+		const url = window.location.href
+		const timeout = setTimeout(() => {
+			pendingSearchRef.current = null
+			if (window.location.href === url) updateResults(query)
+			else setQueryDraft(null)
+		}, 200)
+		pendingSearchRef.current = { timeout, url }
+	}
 
-			// Add sort parameter if not default
-			if (sort !== "relevance" || initialSort !== "relevance") {
-				params.set("sort", sort)
-			}
+	function changeFilters(update: BrowseUpdate) {
+		const url = new URL(window.location.href)
+		let query = url.searchParams.get("q") ?? ""
+		if (pendingSearchRef.current?.url === url.href && queryDraft !== null) query = queryDraft
+		cancelPendingSearch()
+		updateResults(query, update)
+	}
 
-			const newUrl = params.toString() ? `${pathname}?${params.toString()}` : pathname
-			router.push(newUrl, { scroll: false })
-		},
-		[pathname, router, initialSort],
-	)
+	function removeCategory(category: string, button: HTMLButtonElement) {
+		if (document.activeElement === button) {
+			const adjacentButton = button.nextElementSibling ?? button.previousElementSibling
+			let focusTarget = sortButtonRef.current
+			if (adjacentButton instanceof HTMLButtonElement) focusTarget = adjacentButton
+			focusTarget?.focus({ preventScroll: true })
+		}
+		changeFilters({ removeCategory: category })
+	}
 
-	const handleSearch = useCallback(
-		(query: string) => {
-			setSearchQuery(query)
-			if (timeoutRef.current) {
-				clearTimeout(timeoutRef.current)
-			}
-			timeoutRef.current = setTimeout(() => {
-				updateResults(query, selectedCategories, sortOption)
-			}, 200) // Changed from 100ms to 200ms
-		},
-		[updateResults, selectedCategories, sortOption],
-	)
+	function clearSearch() {
+		cancelPendingSearch()
+		setQueryDraft("")
+		updateResults("")
+	}
 
-	const handleCategoryChange = useCallback(
-		(category: string) => {
-			const normalizedCategory = category.toLowerCase()
-			let newCategories: string[]
-
-			if (selectedCategories.some((c) => c.toLowerCase() === normalizedCategory)) {
-				// Remove the category if it's already selected (case-insensitive)
-				newCategories = selectedCategories.filter((c) => c.toLowerCase() !== normalizedCategory)
-			} else {
-				// Add the category if it's not selected
-				newCategories = [...selectedCategories, normalizedCategory]
-			}
-
-			setSelectedCategories(newCategories)
-			updateResults(searchQuery, newCategories, sortOption)
-		},
-		[updateResults, searchQuery, selectedCategories, sortOption],
-	)
-
-	const handleSortChange = useCallback(
-		(sort: SortOption) => {
-			setSortOption(sort)
-			updateResults(searchQuery, selectedCategories, sort)
-		},
-		[updateResults, searchQuery, selectedCategories],
-	)
-
-	const clearFilters = useCallback(() => {
-		setSearchQuery("")
-		setSelectedCategories([])
-		setSortOption("relevance")
-		updateResults("", [], "relevance")
-	}, [updateResults])
+	function clearFilters() {
+		cancelPendingSearch()
+		setQueryDraft("")
+		updateResults("", { reset: true })
+	}
 
 	useEffect(() => {
 		return () => {
-			if (timeoutRef.current) {
-				clearTimeout(timeoutRef.current)
-			}
+			cancelPendingSearch()
 			if (noIconsFoundTimeoutRef.current) {
 				clearTimeout(noIconsFoundTimeoutRef.current)
 			}
 		}
-	}, [])
+	}, [cancelPendingSearch])
 
 	useEffect(() => {
 		if (noIconsFoundTimeoutRef.current) {
@@ -233,6 +293,12 @@ export function IconSearch({ icons }: IconSearchProps) {
 		}
 	}
 
+	const getSourceLabel = (source: SourceFilter) => {
+		if (source === "native") return "Dashboard Icons"
+		if (source === "all") return "All sources"
+		return EXTERNAL_SOURCES[source]?.label ?? source
+	}
+
 	return (
 		<>
 			<div className="space-y-4 w-full">
@@ -243,66 +309,40 @@ export function IconSearch({ icons }: IconSearchProps) {
 					</div>
 					<Input
 						type="search"
-						placeholder="Search icons by name, alias, or category..."
-						className="w-full h-10 pl-9 cursor-text transition-all duration-300 text-sm md:text-base   border-border shadow-sm"
+						placeholder="Search icons by name, alias or variant..."
+						aria-label="Search icons"
+						className={cn(
+							"w-full h-10 pl-9 cursor-text transition-all duration-300 text-sm md:text-base border-border shadow-sm",
+							searchQuery && "pr-9",
+						)}
 						value={searchQuery}
 						onChange={(e) => handleSearch(e.target.value)}
 					/>
+					{searchQuery && (
+						<Button
+							type="button"
+							variant="ghost"
+							size="icon"
+							className="absolute right-1 top-1/2 -translate-y-1/2 h-7 w-7"
+							aria-label="Clear search"
+							onClick={clearSearch}
+						>
+							<X className="h-4 w-4" />
+						</Button>
+					)}
 				</div>
 
 				{/* Filter and sort controls */}
 				<div className="flex flex-wrap gap-2 justify-start">
-					{/* Filter dropdown */}
-					<DropdownMenu>
-						<DropdownMenuTrigger asChild>
-							<Button variant="outline" size="sm" className="flex-1 sm:flex-none cursor-pointer bg-background border-border shadow-sm ">
-								<Filter className="h-4 w-4 mr-2" />
-								<span>Filter</span>
-								{selectedCategories.length > 0 && (
-									<Badge variant="secondary" className="ml-2 px-1.5">
-										{selectedCategories.length}
-									</Badge>
-								)}
-							</Button>
-						</DropdownMenuTrigger>
-						<DropdownMenuContent align="start" className="w-64 sm:w-56">
-							<DropdownMenuLabel className="font-semibold">Select Categories</DropdownMenuLabel>
-							<DropdownMenuSeparator />
-
-							<div className="max-h-[40vh] overflow-y-auto p-1">
-								{allCategories.map((category) => (
-									<DropdownMenuCheckboxItem
-										key={category}
-										checked={selectedCategories.some((c) => c.toLowerCase() === category.toLowerCase())}
-										onCheckedChange={() => handleCategoryChange(category)}
-										className="cursor-pointer capitalize"
-									>
-										{category.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())}
-									</DropdownMenuCheckboxItem>
-								))}
-							</div>
-
-							{selectedCategories.length > 0 && (
-								<>
-									<DropdownMenuSeparator />
-									<DropdownMenuItem
-										onClick={() => {
-											setSelectedCategories([])
-											updateResults(searchQuery, [], sortOption)
-										}}
-										className="cursor-pointer  focus: focus:bg-rose-50 dark:focus:bg-rose-950/20"
-									>
-										Clear categories
-									</DropdownMenuItem>
-								</>
-							)}
-						</DropdownMenuContent>
-					</DropdownMenu>
-
 					{/* Sort dropdown */}
 					<DropdownMenu>
 						<DropdownMenuTrigger asChild>
-							<Button variant="outline" size="sm" className="flex-1 sm:flex-none cursor-pointer bg-background border-border shadow-sm">
+							<Button
+								ref={sortButtonRef}
+								variant="outline"
+								size="sm"
+								className="flex-1 sm:flex-none cursor-pointer bg-background border-border shadow-sm"
+							>
 								{getSortIcon(sortOption)}
 								<span className="ml-2">{getSortLabel(sortOption)}</span>
 							</Button>
@@ -310,7 +350,7 @@ export function IconSearch({ icons }: IconSearchProps) {
 						<DropdownMenuContent align="start" className="w-56">
 							<DropdownMenuLabel className="font-semibold">Sort By</DropdownMenuLabel>
 							<DropdownMenuSeparator />
-							<DropdownMenuRadioGroup value={sortOption} onValueChange={(value) => handleSortChange(value as SortOption)}>
+							<DropdownMenuRadioGroup value={sortOption} onValueChange={(value) => changeFilters({ sort: value as SortOption })}>
 								<DropdownMenuRadioItem value="relevance" className="cursor-pointer">
 									<Search className="h-4 w-4 mr-2" />
 									Relevance
@@ -331,10 +371,45 @@ export function IconSearch({ icons }: IconSearchProps) {
 						</DropdownMenuContent>
 					</DropdownMenu>
 
+					<DropdownMenu>
+						<DropdownMenuTrigger asChild>
+							<Button variant="outline" size="sm" className="flex-1 sm:flex-none cursor-pointer bg-background border-border shadow-sm">
+								{sourceFilter === "all" ? (
+									<Filter className="h-4 w-4 mr-2" />
+								) : sourceFilter === "native" ? (
+									<UnoptimizedImage src={DASHBOARD_ICONS_ICON} alt="" width={16} height={16} className="shrink-0 mr-2" />
+								) : (
+									<UnoptimizedImage src={EXTERNAL_SOURCES[sourceFilter].icon} alt="" width={16} height={16} className="shrink-0 mr-2" />
+								)}
+								<span>{getSourceLabel(sourceFilter)}</span>
+							</Button>
+						</DropdownMenuTrigger>
+						<DropdownMenuContent align="start" className="w-56">
+							<DropdownMenuLabel className="font-semibold">Source</DropdownMenuLabel>
+							<DropdownMenuSeparator />
+							<DropdownMenuRadioGroup value={sourceFilter} onValueChange={(value) => changeFilters({ source: value as SourceFilter })}>
+								<DropdownMenuRadioItem value="all" className="cursor-pointer">
+									All
+								</DropdownMenuRadioItem>
+								<DropdownMenuRadioItem value="native" className="cursor-pointer">
+									<UnoptimizedImage src={DASHBOARD_ICONS_ICON} alt="" width={14} height={14} className="shrink-0" />
+									Dashboard Icons
+								</DropdownMenuRadioItem>
+								{EXTERNAL_SOURCE_IDS.map((sourceId) => (
+									<DropdownMenuRadioItem key={sourceId} value={sourceId} className="cursor-pointer">
+										<UnoptimizedImage src={EXTERNAL_SOURCES[sourceId].icon} alt="" width={14} height={14} className="shrink-0" />
+										{EXTERNAL_SOURCES[sourceId].label}
+									</DropdownMenuRadioItem>
+								))}
+							</DropdownMenuRadioGroup>
+						</DropdownMenuContent>
+					</DropdownMenu>
+
 					<AddToSearchBarButton className="flex-1 sm:flex-none rounded-sm" />
+					<AddMcpButton className="flex-1 sm:flex-none rounded-sm" source="icon_search" />
 
 					{/* Clear all button */}
-					{(searchQuery || selectedCategories.length > 0 || sortOption !== "relevance") && (
+					{(searchQuery || explicitSort !== null || sourceFilter !== "all" || categories.length > 0) && (
 						<Button variant="outline" size="sm" onClick={clearFilters} className="flex-1 sm:flex-none cursor-pointer bg-background">
 							<X className="h-4 w-4 mr-2" />
 							<span>Reset all</span>
@@ -342,70 +417,63 @@ export function IconSearch({ icons }: IconSearchProps) {
 					)}
 				</div>
 
-				{/* Active filter badges */}
-				{selectedCategories.length > 0 && (
-					<div className="flex flex-wrap items-center gap-2 mt-2">
-						<span className="text-sm text-muted-foreground">Selected:</span>
-						<div className="flex flex-wrap gap-2">
-							{selectedCategories.map((category) => (
-								<Badge key={category} variant="secondary" className="flex items-center gap-1 pl-2 pr-1">
-									{category.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())}
-									<Button
-										variant="ghost"
-										size="sm"
-										className="h-4 w-4 p-0 hover:bg-transparent cursor-pointer"
-										onClick={() => handleCategoryChange(category)}
-									>
-										<X className="h-3 w-3" />
-									</Button>
-								</Badge>
-							))}
-						</div>
-
-						<Button
-							variant="ghost"
-							size="sm"
-							onClick={() => {
-								setSelectedCategories([])
-								updateResults(searchQuery, [], sortOption)
-							}}
-							className="text-xs h-7 px-2 cursor-pointer"
-						>
-							Clear
-						</Button>
-					</div>
+				{categories.length > 0 && (
+					<fieldset className="flex min-w-0 flex-wrap gap-2">
+						<legend className="sr-only">Active categories</legend>
+						{categories.map((category) => (
+							<Button
+								key={category.toLowerCase()}
+								type="button"
+								variant="secondary"
+								size="sm"
+								className="h-auto min-h-9 max-w-full rounded-full py-1 text-start whitespace-normal"
+								onClick={(event) => removeCategory(category, event.currentTarget)}
+							>
+								<span className="[overflow-wrap:anywhere]">
+									<span className="sr-only">Remove category </span>
+									{formatIconName(category, { capitalize: true })}
+								</span>
+								<X aria-hidden="true" className="size-4" />
+							</Button>
+						))}
+					</fieldset>
 				)}
 
 				<Separator className="my-2" />
 			</div>
 
+			<div className="flex justify-between items-center">
+				<output aria-live="polite" aria-atomic="true" className="text-sm text-muted-foreground">
+					{getResultsStatus(filteredIcons.length)}
+				</output>
+				{filteredIcons.length > 0 && (
+					<div className="flex items-center gap-1 text-xs text-muted-foreground">
+						{getSortIcon(sortOption)}
+						<span>{getSortLabel(sortOption)}</span>
+					</div>
+				)}
+			</div>
+
 			{filteredIcons.length === 0 ? (
 				<div className="flex flex-col gap-8 py-12 px-2 w-full max-w-full sm:max-w-2xl mx-auto items-center overflow-x-hidden">
 					<div className="text-center w-full">
-						<h2 className="text-3xl sm:text-5xl font-semibold">404: Not Found</h2>
+						<h2 className="text-3xl sm:text-5xl font-semibold">No icons found</h2>
+						<p className="text-muted-foreground mt-2">Try different keywords or reset your filters.</p>
+						<Button variant="outline" size="sm" onClick={clearFilters} className="mt-4 cursor-pointer">
+							<X className="h-4 w-4 mr-2" />
+							Reset all filters
+						</Button>
 					</div>
-					<div className="flex flex-col gap-4 items-center w-full">
-						{/** biome-ignore lint/correctness/useUniqueElementIds: I want the ID to be fixed */}
-						<div id="icon-submission-content" className="w-full">
-							<IconSubmissionContent />
+					{debouncedQuery.trim().length >= 2 && (
+						<div className="flex flex-col gap-4 items-center w-full">
+							<div id="icon-submission-content" className="w-full">
+								<IconSubmissionContent />
+							</div>
 						</div>
-					</div>
+					)}
 				</div>
 			) : (
-				<>
-					<div className="flex justify-between items-center">
-						<p className="text-sm text-muted-foreground">
-							Found {filteredIcons.length} icon
-							{filteredIcons.length !== 1 ? "s" : ""}.
-						</p>
-						<div className="flex items-center gap-1 text-xs text-muted-foreground">
-							{getSortIcon(sortOption)}
-							<span>{getSortLabel(sortOption)}</span>
-						</div>
-					</div>
-
-					<VirtualizedIconsGrid filteredIcons={filteredIcons} matchedAliases={matchedAliases} />
-				</>
+				<VirtualizedIconsGrid filteredIcons={filteredIcons} matchedAliases={matchedAliases} matchedVariants={matchedVariants} />
 			)}
 		</>
 	)

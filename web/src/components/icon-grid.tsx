@@ -1,11 +1,14 @@
 import { useWindowVirtualizer } from "@tanstack/react-virtual"
-import { useEffect, useMemo, useRef, useState } from "react"
-import type { Icon } from "@/types/icons"
+import { useEffect, useMemo, useState } from "react"
+import { MagicCardPointerProvider } from "@/components/magicui/magic-card-pointer"
+import type { IconVariantMatch } from "@/lib/icons/variants"
+import type { IconSearchEntry } from "@/types/icons"
 import { IconCard } from "./icon-card"
 
 interface IconsGridProps {
-	filteredIcons: { name: string; data: Icon }[]
+	filteredIcons: IconSearchEntry[]
 	matchedAliases: Record<string, string>
+	matchedVariants?: ReadonlyMap<IconSearchEntry, IconVariantMatch>
 }
 
 /**
@@ -18,13 +21,18 @@ export const GRID_CLASSES = "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:g
  * Simple non-virtualized grid for displaying icons
  * Used for smaller lists (e.g., related icons, first 120 results)
  */
-export function IconsGrid({ filteredIcons, matchedAliases }: IconsGridProps) {
+export function IconsGrid({ filteredIcons, matchedAliases, matchedVariants }: IconsGridProps) {
 	return (
-		<div className={`${GRID_CLASSES} mt-2`}>
-			{filteredIcons.slice(0, 120).map(({ name, data }) => (
-				<IconCard key={name} name={name} data={data} matchedAlias={matchedAliases[name]} />
+		<MagicCardPointerProvider className={`${GRID_CLASSES} mt-2`}>
+			{filteredIcons.slice(0, 120).map((icon) => (
+				<IconCard
+					key={`${icon.source || "native"}-${icon.slug || icon.name}`}
+					icon={icon}
+					matchedAlias={matchedAliases[icon.name]}
+					matchedVariant={matchedVariants?.get(icon)}
+				/>
 			))}
-		</div>
+		</MagicCardPointerProvider>
 	)
 }
 
@@ -32,8 +40,7 @@ export function IconsGrid({ filteredIcons, matchedAliases }: IconsGridProps) {
  * Virtualized grid for displaying large lists of icons efficiently
  * Only renders visible rows for better performance with thousands of icons
  */
-export function VirtualizedIconsGrid({ filteredIcons, matchedAliases }: IconsGridProps) {
-	const listRef = useRef<HTMLDivElement | null>(null)
+export function VirtualizedIconsGrid({ filteredIcons, matchedAliases, matchedVariants }: IconsGridProps) {
 	const [windowWidth, setWindowWidth] = useState(0)
 
 	useEffect(() => {
@@ -62,7 +69,7 @@ export function VirtualizedIconsGrid({ filteredIcons, matchedAliases }: IconsGri
 	})
 
 	return (
-		<div ref={listRef} className="mt-2">
+		<MagicCardPointerProvider className="mt-2">
 			<div
 				style={{
 					height: `${rowVirtualizer.getTotalSize()}px`,
@@ -88,13 +95,18 @@ export function VirtualizedIconsGrid({ filteredIcons, matchedAliases }: IconsGri
 							}}
 							className={GRID_CLASSES}
 						>
-							{rowIcons.map(({ name, data }) => (
-								<IconCard key={name} name={name} data={data} matchedAlias={matchedAliases[name]} />
+							{rowIcons.map((icon) => (
+								<IconCard
+									key={`${icon.source || "native"}-${icon.slug || icon.name}`}
+									icon={icon}
+									matchedAlias={matchedAliases[icon.name]}
+									matchedVariant={matchedVariants?.get(icon)}
+								/>
 							))}
 						</div>
 					)
 				})}
 			</div>
-		</div>
+		</MagicCardPointerProvider>
 	)
 }

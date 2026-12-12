@@ -1,10 +1,10 @@
 "use client"
 
 import { motion, useMotionTemplate, useMotionValue } from "motion/react"
-import { useTheme } from "next-themes"
 import type React from "react"
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef } from "react"
 import { cn } from "@/lib/utils"
+import { useMagicCardPointer } from "./magic-card-pointer"
 
 interface MagicCardProps {
 	children?: React.ReactNode
@@ -12,84 +12,86 @@ interface MagicCardProps {
 	gradientSize?: number
 	gradientColor?: string
 	gradientOpacity?: number
-	gradientFrom?: string
-	gradientTo?: string
 }
 
-export function MagicCard({
-	children,
-	className,
-	gradientSize = 200,
-	gradientColor = "",
-	gradientOpacity = 0.8,
-	gradientFrom = "#ff0a54",
-	gradientTo = "#f9bec7",
-}: MagicCardProps) {
+export function MagicCard({ children, className, gradientSize = 200, gradientColor = "", gradientOpacity = 0.8 }: MagicCardProps) {
 	const cardRef = useRef<HTMLDivElement>(null)
 	const mouseX = useMotionValue(-gradientSize)
 	const mouseY = useMotionValue(-gradientSize)
 
-	const handleMouseMove = useCallback(
-		(e: MouseEvent) => {
-			if (cardRef.current) {
-				const { left, top } = cardRef.current.getBoundingClientRect()
-				const clientX = e.clientX
-				const clientY = e.clientY
-				mouseX.set(clientX - left)
-				mouseY.set(clientY - top)
-			}
+	const sharedPointer = useMagicCardPointer()
+	const isShared = sharedPointer !== null
+
+	const updateFromClient = useCallback(
+		(clientX: number, clientY: number) => {
+			const el = cardRef.current
+			if (!el) return
+			const rect = el.getBoundingClientRect()
+			mouseX.set(clientX - rect.left)
+			mouseY.set(clientY - rect.top)
 		},
 		[mouseX, mouseY],
 	)
 
-	const handleMouseOut = useCallback(
-		(e: MouseEvent) => {
-			if (!e.relatedTarget) {
-				document.removeEventListener("mousemove", handleMouseMove)
-				mouseX.set(-gradientSize)
-				mouseY.set(-gradientSize)
-			}
-		},
-		[handleMouseMove, mouseX, gradientSize, mouseY],
-	)
-
-	const handleMouseEnter = useCallback(() => {
-		document.addEventListener("mousemove", handleMouseMove)
+	const resetPosition = useCallback(() => {
 		mouseX.set(-gradientSize)
 		mouseY.set(-gradientSize)
-	}, [handleMouseMove, mouseX, gradientSize, mouseY])
+	}, [mouseX, mouseY, gradientSize])
 
 	useEffect(() => {
-		document.addEventListener("mousemove", handleMouseMove)
-		document.addEventListener("mouseout", handleMouseOut)
-		document.addEventListener("mouseenter", handleMouseEnter)
+		if (!isShared || !sharedPointer) return
+
+		const unsubMove = sharedPointer.clientX.on("change", () => {
+			updateFromClient(sharedPointer.clientX.get(), sharedPointer.clientY.get())
+		})
+
+		const unsubActive = sharedPointer.active.on("change", (v) => {
+			if (v === 1) {
+				updateFromClient(sharedPointer.clientX.get(), sharedPointer.clientY.get())
+			} else {
+				resetPosition()
+			}
+		})
+
+		if (sharedPointer.active.get() === 1) {
+			updateFromClient(sharedPointer.clientX.get(), sharedPointer.clientY.get())
+		}
 
 		return () => {
-			document.removeEventListener("mousemove", handleMouseMove)
-			document.removeEventListener("mouseout", handleMouseOut)
-			document.removeEventListener("mouseenter", handleMouseEnter)
+			unsubMove()
+			unsubActive()
 		}
-	}, [handleMouseEnter, handleMouseMove, handleMouseOut])
+	}, [isShared, sharedPointer, updateFromClient, resetPosition])
+
+	const handleMouseMove = useCallback(
+		(e: MouseEvent) => {
+			if (isShared) return
+			updateFromClient(e.clientX, e.clientY)
+		},
+		[isShared, updateFromClient],
+	)
+
+	const handleMouseLeave = useCallback(() => {
+		if (isShared) return
+		resetPosition()
+	}, [isShared, resetPosition])
 
 	useEffect(() => {
-		mouseX.set(-gradientSize)
-		mouseY.set(-gradientSize)
-	}, [gradientSize, mouseX, mouseY])
+		const el = cardRef.current
+		if (!el || isShared) return
 
-	const { resolvedTheme } = useTheme()
+		el.addEventListener("mousemove", handleMouseMove)
+		el.addEventListener("mouseleave", handleMouseLeave)
 
-	const [fromColor, setFromColor] = useState(gradientFrom)
-	const [toColor, setToColor] = useState(gradientTo)
+		return () => {
+			el.removeEventListener("mousemove", handleMouseMove)
+			el.removeEventListener("mouseleave", handleMouseLeave)
+		}
+	}, [isShared, handleMouseMove, handleMouseLeave])
 
 	useEffect(() => {
-		if (resolvedTheme === "dark") {
-			setFromColor("#ffb3c1")
-			setToColor("#ff75a0")
-		} else if (resolvedTheme === "light") {
-			setFromColor("#1e9df1")
-			setToColor("#8ed0f9")
-		}
-	}, [resolvedTheme])
+		if (!isShared) resetPosition()
+	}, [isShared, resetPosition])
 
 	return (
 		<div ref={cardRef} className={cn("group relative rounded-[inherit]", className)}>
@@ -98,8 +100,8 @@ export function MagicCard({
 				style={{
 					background: useMotionTemplate`
           radial-gradient(${gradientSize}px circle at ${mouseX}px ${mouseY}px,
-          ${fromColor}, 
-          ${toColor}, 
+		  var(--magic-border-from),
+		  var(--magic-border-to),
           var(--border) 100%
           )
           `,

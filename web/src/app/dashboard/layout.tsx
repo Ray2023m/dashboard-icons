@@ -1,23 +1,7 @@
-import type React from "react"
-import { cn } from "@/lib/utils"
-
-interface BackgroundWrapperProps {
-	children: React.ReactNode
-}
-
-export default function BackgroundWrapper({ children }: BackgroundWrapperProps) {
+import type { Metadata } from "next"
+export const metadata: Metadata = { title: "Workspace · Dashboard Icons", robots: { index: false, follow: false } }
+export default function DashboardLayout({ children }: { children: React.ReactNode }) {
 	return (
-		<div className="relative min-h-screen w-full">
-			<div
-				className={cn(
-					"absolute inset-0",
-					"[background-size:40px_40px]",
-					"[background-image:linear-gradient(to_right,#e4e4e7_1px,transparent_1px),linear-gradient(to_bottom,#e4e4e7_1px,transparent_1px)]",
-					"dark:[background-image:linear-gradient(to_right,#262626_1px,transparent_1px),linear-gradient(to_bottom,#262626_1px,transparent_1px)]",
-				)}
-			/>
-			<div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-background [mask-image:radial-gradient(ellipse_at_center,transparent_20%,black)] dark:bg-background" />
-			<div className="z-20 relative">{children}</div>
-		</div>
+		<div className="flex min-h-[calc(100dvh-126px)] w-full min-w-0 flex-col lg:h-[calc(100dvh-126px)] lg:min-h-[560px]">{children}</div>
 	)
 }

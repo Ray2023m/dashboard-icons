@@ -1,17 +1,18 @@
 "use client"
 
 import { Github, LayoutDashboard, LogOut, PlusCircle, Search } from "lucide-react"
+import dynamic from "next/dynamic"
 import Link from "next/link"
 import { usePostHog } from "posthog-js/react"
 import { useEffect, useState } from "react"
 import { LoginModal } from "@/components/login-modal"
-import { ThemeSwitcher } from "@/components/theme-switcher"
 import { REPO_NAME, REPO_PATH } from "@/constants"
-import { getIconsArray } from "@/lib/api"
+import { useIconCatalog } from "@/hooks/use-icon-catalog"
 import { pb } from "@/lib/pb"
 import { resetPostHogIdentity } from "@/lib/posthog-utils"
-import type { IconWithName } from "@/types/icons"
-import { CommandMenu } from "./command-menu"
+
+const CommandMenu = dynamic(() => import("./command-menu").then((mod) => mod.CommandMenu), { ssr: false })
+
 import { HeaderNav } from "./header-nav"
 import { Avatar, AvatarFallback, AvatarImage } from "./ui/avatar"
 import { Button } from "./ui/button"
@@ -32,28 +33,18 @@ function formatStars(stars: number): string {
 }
 
 export function Header() {
-	const [iconsData, setIconsData] = useState<IconWithName[]>([])
-	const [isLoaded, setIsLoaded] = useState(false)
 	const [commandMenuOpen, setCommandMenuOpen] = useState(false)
 	const [loginModalOpen, setLoginModalOpen] = useState(false)
 	const [isLoggedIn, setIsLoggedIn] = useState(false)
 	const [userData, setUserData] = useState<UserData | undefined>(undefined)
 	const [stars, setStars] = useState<number>(0)
 	const posthog = usePostHog()
+	const iconCatalog = useIconCatalog()
+
+	const [isMac, setIsMac] = useState(false)
 
 	useEffect(() => {
-		async function loadIcons() {
-			try {
-				const icons = await getIconsArray()
-				setIconsData(icons)
-				setIsLoaded(true)
-			} catch (error) {
-				console.error("Failed to load icons:", error)
-				setIsLoaded(true)
-			}
-		}
-
-		loadIcons()
+		setIsMac(/Mac|iPhone|iPad/.test(navigator.platform))
 	}, [])
 
 	useEffect(() => {
@@ -127,29 +118,32 @@ export function Header() {
 
 	return (
 		<header className="border-b sticky top-0 z-50 backdrop-blur-2xl bg-background/50 border-border/50">
-			<div className="px-4 md:px-12 flex items-center justify-between h-16 md:h-18">
-				<div className="flex items-center gap-2 md:gap-6">
-					<Link href="/" className="text-lg md:text-xl font-bold group hidden md:block">
-						<span className="transition-colors duration-300 group-hover:">Dashboard Icons</span>
+			<div className="px-4 lg:px-12 flex items-center justify-between h-16 lg:h-18">
+				<div className="flex items-center gap-2 lg:gap-6">
+					<Link href="/" aria-label="Dashboard Icons home" className="text-lg font-bold lg:hidden">
+						DI
+					</Link>
+					<Link href="/" className="text-lg lg:text-xl font-bold group hidden lg:block">
+						<span className="transition-colors duration-300 group-hover:text-primary">Dashboard Icons</span>
 					</Link>
 					<div className="flex-nowrap">
 						<HeaderNav isLoggedIn={isLoggedIn} />
 					</div>
 				</div>
-				<div className="flex items-center gap-2 md:gap-4">
+				<div className="flex items-center gap-2 lg:gap-4">
 					{/* Desktop search button */}
-					<div className="hidden md:block">
+					<div className="hidden lg:block">
 						<Button variant="outline" className="gap-2 cursor-pointer transition-all duration-300" onClick={openCommandMenu}>
 							<Search className="h-4 w-4 transition-all duration-300" />
 							<span>Find icons</span>
 							<kbd className="pointer-events-none inline-flex h-5 select-none items-center gap-1 rounded border border-border/80 bg-muted/80 px-1.5 font-mono text-[10px] font-medium opacity-100">
-								<span className="text-xs">⌘</span>K
+								<span className="text-xs">{isMac ? "⌘" : "Ctrl+"}</span>K
 							</kbd>
 						</Button>
 					</div>
 
 					{/* Mobile search button */}
-					<div className="md:hidden">
+					<div className="lg:hidden">
 						<Button
 							variant="ghost"
 							size="icon"
@@ -162,7 +156,7 @@ export function Header() {
 					</div>
 
 					{/* Mobile Submit Button */}
-					<div className="md:hidden">
+					<div className="lg:hidden">
 						{isLoggedIn ? (
 							<Button variant="ghost" size="icon" className="rounded-lg cursor-pointer transition-all duration-300 hover:ring-2" asChild>
 								<Link href="/submit">
@@ -183,11 +177,11 @@ export function Header() {
 						)}
 					</div>
 
-					<div className="hidden md:flex items-center gap-2 md:gap-4">
+					<div className="hidden lg:flex items-center gap-2 lg:gap-4">
 						{isLoggedIn ? (
 							<Button
 								variant="outline"
-								className="hidden md:inline-flex cursor-pointer transition-all duration-300 items-center gap-2"
+								className="hidden lg:inline-flex cursor-pointer transition-all duration-300 items-center gap-2"
 								asChild
 							>
 								<Link href="/submit">
@@ -197,7 +191,7 @@ export function Header() {
 						) : (
 							<Button
 								variant="outline"
-								className="hidden md:inline-flex cursor-pointer transition-all duration-300 items-center gap-2"
+								className="hidden lg:inline-flex cursor-pointer transition-all duration-300 items-center gap-2"
 								onClick={handleSubmitClick}
 							>
 								<PlusCircle className="h-4 w-4 transition-all duration-300" /> Submit icon(s)
@@ -207,8 +201,8 @@ export function Header() {
 							<Tooltip>
 								<TooltipTrigger asChild>
 									<Button variant="ghost" className="rounded-lg cursor-pointer transition-all duration-300 hover:ring-2 gap-1.5" asChild>
-										<Link href={REPO_PATH} target="_blank" className="group flex items-center">
-											<Github className="h-5 w-5 group-hover: transition-all duration-300" />
+										<Link href={REPO_PATH} target="_blank" rel="noopener noreferrer" className="group flex items-center">
+											<Github className="h-5 w-5 group-hover:text-primary transition-all duration-300" />
 											{stars > 0 && <span className="text-xs font-medium text-muted-foreground">{formatStars(stars)}</span>}
 											<span className="sr-only">View on GitHub</span>
 										</Link>
@@ -220,7 +214,6 @@ export function Header() {
 							</Tooltip>
 						</TooltipProvider>
 					</div>
-					<ThemeSwitcher />
 
 					{isLoggedIn && userData && (
 						<DropdownMenu>
@@ -274,8 +267,14 @@ export function Header() {
 				</div>
 			</div>
 
-			{/* Single instance of CommandMenu */}
-			{isLoaded && <CommandMenu icons={iconsData} open={commandMenuOpen} onOpenChange={setCommandMenuOpen} />}
+			{/* Single instance of CommandMenu - always rendered for instant ⌘K */}
+			<CommandMenu
+				icons={iconCatalog.data ?? []}
+				isLoaded={!iconCatalog.isPending}
+				hasLoadError={iconCatalog.isError}
+				open={commandMenuOpen}
+				onOpenChange={setCommandMenuOpen}
+			/>
 
 			{/* Login Modal */}
 			<LoginModal open={loginModalOpen} onOpenChange={setLoginModalOpen} />

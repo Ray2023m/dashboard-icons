@@ -15,7 +15,7 @@ import {
 } from "@tanstack/react-table"
 import dayjs from "dayjs"
 import relativeTime from "dayjs/plugin/relativeTime"
-import { CheckCircle2, ChevronDown, ChevronRight, Filter, Github, ImageIcon, Rocket, Search, SortDesc, X } from "lucide-react"
+import { CheckCircle2, ChevronDown, ChevronRight, Filter, Github, ImageIcon, Rocket, Search, SortDesc, X, XCircle } from "lucide-react"
 import * as React from "react"
 import { StatusBadge } from "@/components/status-badge"
 import { SubmissionDetails } from "@/components/submission-details"
@@ -26,6 +26,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle } from "@/components/ui/drawer"
 import { Input } from "@/components/ui/input"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { UnoptimizedImage } from "@/components/unoptimized-image"
 import { UserDisplay } from "@/components/user-display"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { pb, type Submission } from "@/lib/pb"
@@ -62,12 +63,15 @@ interface SubmissionsDataTableProps {
 	onTriggerWorkflow?: (id: string) => void
 	onBulkTriggerWorkflow?: (ids: string[]) => void
 	onBulkApprove?: (ids: string[]) => void
+	onBulkReject?: (ids: string[]) => void
 	isApproving?: boolean
 	isRejecting?: boolean
 	isTriggeringWorkflow?: boolean
 	isBulkTriggeringWorkflow?: boolean
 	isBulkApproving?: boolean
+	isBulkRejecting?: boolean
 	workflowUrl?: string
+	hideStatusHints?: boolean
 }
 
 // Group submissions by status with priority order
@@ -89,18 +93,21 @@ const groupAndSortSubmissions = (submissions: Submission[], isAdmin: boolean): S
 export function SubmissionsDataTable({
 	data,
 	isAdmin,
-	currentUserId,
+	currentUserId: _currentUserId,
 	onApprove,
 	onReject,
 	onTriggerWorkflow,
 	onBulkTriggerWorkflow,
 	onBulkApprove,
+	onBulkReject,
 	isApproving,
 	isRejecting,
 	isTriggeringWorkflow,
 	isBulkTriggeringWorkflow,
 	isBulkApproving,
+	isBulkRejecting,
 	workflowUrl,
+	hideStatusHints,
 }: SubmissionsDataTableProps) {
 	const isMobile = useIsMobile()
 	const [sorting, setSorting] = React.useState<SortingState>([])
@@ -151,7 +158,9 @@ export function SubmissionsDataTable({
 									<Checkbox
 										checked={allSelectableSelected}
 										onCheckedChange={(value: boolean) => {
-											selectableRows.forEach((row: any) => row.toggleSelected(!!value))
+											for (const row of selectableRows) {
+												row.toggleSelected(!!value)
+											}
 										}}
 										aria-label="Select all approved and pending"
 										className="translate-y-[2px]"
@@ -206,9 +215,11 @@ export function SubmissionsDataTable({
 					if (assets.length > 0) {
 						return (
 							<div className="w-12 h-12 rounded border flex items-center justify-center bg-background p-2">
-								<img
-									src={`${pb.baseURL}/api/files/submissions/${row.original.id}/${assets[0]}?thumb=100x100` || "/placeholder.svg"}
+								<UnoptimizedImage
+									src={`${pb.baseURL}/api/files/submissions/${row.original.id}/${assets[0]}?thumb=100x100`}
 									alt={name}
+									width={48}
+									height={48}
 									className="w-full h-full object-contain"
 								/>
 							</div>
@@ -398,7 +409,19 @@ export function SubmissionsDataTable({
 	const handleBulkApprove = () => {
 		if (onBulkApprove && selectedPendingIds.length > 0) {
 			onBulkApprove(selectedPendingIds)
-			// Only clear pending selections
+			setRowSelection(() => {
+				const next: RowSelectionState = {}
+				for (const id of selectedApprovedIds) {
+					next[id] = true
+				}
+				return next
+			})
+		}
+	}
+
+	const handleBulkReject = () => {
+		if (onBulkReject && selectedPendingIds.length > 0) {
+			onBulkReject(selectedPendingIds)
 			setRowSelection(() => {
 				const next: RowSelectionState = {}
 				for (const id of selectedApprovedIds) {
@@ -487,9 +510,9 @@ export function SubmissionsDataTable({
 
 			{/* Bulk Actions Toolbar */}
 			{isAdmin && selectedSubmissionIds.length > 0 && (
-				<div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 bg-blue-500/10 border border-blue-500/20 rounded-lg">
+				<div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 bg-info/10 border border-info/20 rounded-lg">
 					<div className="flex items-center gap-2 flex-wrap">
-						<Badge variant="secondary" className="bg-blue-500/20 text-blue-400">
+						<Badge variant="secondary" className="bg-info/20 text-info">
 							{selectedSubmissionIds.length} selected
 						</Badge>
 						{selectedPendingIds.length > 0 && <span className="text-sm text-muted-foreground">{selectedPendingIds.length} pending</span>}
@@ -499,12 +522,24 @@ export function SubmissionsDataTable({
 						<Button variant="ghost" size="sm" onClick={() => setRowSelection({})} className="flex-1 sm:flex-none">
 							Clear selection
 						</Button>
+						{selectedPendingIds.length > 0 && onBulkReject && (
+							<Button
+								variant="outline"
+								size="sm"
+								onClick={handleBulkReject}
+								disabled={isBulkRejecting}
+								className="flex-1 sm:flex-none border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive"
+							>
+								<XCircle className="w-4 h-4 mr-2" />
+								{isBulkRejecting ? "Rejecting..." : `Reject (${selectedPendingIds.length})`}
+							</Button>
+						)}
 						{selectedPendingIds.length > 0 && onBulkApprove && (
 							<Button
 								size="sm"
 								onClick={handleBulkApprove}
 								disabled={isBulkApproving}
-								className="flex-1 sm:flex-none bg-green-600 hover:bg-green-700 text-white"
+								className="flex-1 sm:flex-none border border-success/40 bg-success/10 text-success hover:bg-success/20"
 							>
 								<CheckCircle2 className="w-4 h-4 mr-2" />
 								{isBulkApproving ? "Approving..." : `Approve (${selectedPendingIds.length})`}
@@ -515,7 +550,7 @@ export function SubmissionsDataTable({
 								size="sm"
 								onClick={handleBulkTrigger}
 								disabled={isBulkTriggeringWorkflow}
-								className="flex-1 sm:flex-none bg-blue-600 hover:bg-blue-700"
+								className="flex-1 sm:flex-none bg-info/10 border border-info/40 text-info hover:bg-info/20"
 							>
 								<Github className="w-4 h-4 mr-2" />
 								{isBulkTriggeringWorkflow ? "Triggering..." : `Trigger All (${selectedApprovedIds.length})`}
@@ -525,42 +560,45 @@ export function SubmissionsDataTable({
 				</div>
 			)}
 
-			{isAdmin && (approvedSubmissions.length > 0 || pendingSubmissions.length > 0) && selectedSubmissionIds.length === 0 && (
-				<Alert className="border-amber-500/30 bg-amber-500/5">
-					<Rocket className="h-4 w-4 text-amber-500" />
-					<AlertTitle className="text-amber-600 dark:text-amber-400">
-						{approvedSubmissions.length > 0 && `${approvedSubmissions.length} approved`}
-						{approvedSubmissions.length > 0 && pendingSubmissions.length > 0 && " and "}
-						{pendingSubmissions.length > 0 && `${pendingSubmissions.length} pending`} submission
-						{approvedSubmissions.length + pendingSubmissions.length > 1 ? "s" : ""} available
-					</AlertTitle>
-					<AlertDescription className="flex flex-col sm:flex-row sm:items-center gap-2 mt-1">
-						<span className="text-sm text-muted-foreground">Select submissions to approve or trigger the GitHub Action workflow.</span>
-						<div className="flex gap-2">
-							{pendingSubmissions.length > 0 && (
-								<Button
-									size="sm"
-									variant="outline"
-									onClick={handleSelectAllPending}
-									className="w-fit shrink-0 border-amber-500/30 hover:bg-amber-500/10 text-amber-700 dark:text-amber-300"
-								>
-									Select all pending
-								</Button>
-							)}
-							{approvedSubmissions.length > 0 && (
-								<Button
-									size="sm"
-									variant="outline"
-									onClick={handleSelectAllApproved}
-									className="w-fit shrink-0 border-amber-500/30 hover:bg-amber-500/10 text-amber-700 dark:text-amber-300"
-								>
-									Select all approved
-								</Button>
-							)}
-						</div>
-					</AlertDescription>
-				</Alert>
-			)}
+			{isAdmin &&
+				!hideStatusHints &&
+				(approvedSubmissions.length > 0 || pendingSubmissions.length > 0) &&
+				selectedSubmissionIds.length === 0 && (
+					<Alert className="border-warning/30 bg-warning/5">
+						<Rocket className="h-4 w-4 text-warning" />
+						<AlertTitle className="text-warning">
+							{approvedSubmissions.length > 0 && `${approvedSubmissions.length} approved`}
+							{approvedSubmissions.length > 0 && pendingSubmissions.length > 0 && " and "}
+							{pendingSubmissions.length > 0 && `${pendingSubmissions.length} pending`} submission
+							{approvedSubmissions.length + pendingSubmissions.length > 1 ? "s" : ""} available
+						</AlertTitle>
+						<AlertDescription className="flex flex-col sm:flex-row sm:items-center gap-2 mt-1">
+							<span className="text-sm text-muted-foreground">Select submissions to approve or trigger the GitHub Action workflow.</span>
+							<div className="flex gap-2">
+								{pendingSubmissions.length > 0 && (
+									<Button
+										size="sm"
+										variant="outline"
+										onClick={handleSelectAllPending}
+										className="w-fit shrink-0 border-warning/30 hover:bg-warning/10 text-warning"
+									>
+										Select all pending
+									</Button>
+								)}
+								{approvedSubmissions.length > 0 && (
+									<Button
+										size="sm"
+										variant="outline"
+										onClick={handleSelectAllApproved}
+										className="w-fit shrink-0 border-warning/30 hover:bg-warning/10 text-warning"
+									>
+										Select all approved
+									</Button>
+								)}
+							</div>
+						</AlertDescription>
+					</Alert>
+				)}
 
 			{isMobile ? (
 				<>
@@ -594,44 +632,50 @@ export function SubmissionsDataTable({
 											)}
 											<div
 												className={cn(
-													"flex items-center gap-3 p-3 rounded-lg border bg-background cursor-pointer active:bg-muted/50 transition-colors",
+													"flex w-full items-center gap-3 p-3 rounded-lg border bg-background cursor-pointer active:bg-muted/50 transition-colors text-left",
 													isSelected && "ring-2 ring-primary/50 bg-primary/5",
-													isApproved && !isSelected && "border-l-2 border-l-green-500",
-													isPending && !isSelected && "border-l-2 border-l-yellow-500",
+													isApproved && !isSelected && "bg-success/5",
+													isPending && !isSelected && "bg-warning/5",
 												)}
-												onClick={() => setMobileDetailSubmission(submission)}
 											>
 												{isAdmin && isSelectable && (
 													<Checkbox
 														checked={isSelected}
 														onCheckedChange={() => toggleMobileSelection(submission.id)}
-														onClick={(e: React.MouseEvent) => e.stopPropagation()}
 														aria-label="Select row"
 														className="shrink-0"
 													/>
 												)}
-												{assets.length > 0 ? (
-													<div className="w-10 h-10 rounded border flex items-center justify-center bg-background p-1.5 shrink-0">
-														<img
-															src={`${pb.baseURL}/api/files/submissions/${submission.id}/${assets[0]}?thumb=100x100`}
-															alt={submission.name}
-															className="w-full h-full object-contain"
-														/>
+												<button
+													type="button"
+													className="flex flex-1 min-w-0 items-center gap-3 text-left cursor-pointer"
+													onClick={() => setMobileDetailSubmission(submission)}
+												>
+													{assets.length > 0 ? (
+														<div className="w-10 h-10 rounded border flex items-center justify-center bg-background p-1.5 shrink-0">
+															<UnoptimizedImage
+																src={`${pb.baseURL}/api/files/submissions/${submission.id}/${assets[0]}?thumb=100x100`}
+																alt={submission.name}
+																width={40}
+																height={40}
+																className="w-full h-full object-contain"
+															/>
+														</div>
+													) : (
+														<div className="w-10 h-10 rounded border flex items-center justify-center bg-muted shrink-0">
+															<ImageIcon className="w-5 h-5 text-muted-foreground" />
+														</div>
+													)}
+													<div className="flex-1 min-w-0">
+														<div className="font-medium capitalize truncate">{submission.name}</div>
+														<div className="flex items-center gap-2 mt-0.5">
+															<span className="text-xs text-muted-foreground truncate">{displayName}</span>
+															<span className="text-xs text-muted-foreground">&middot;</span>
+															<span className="text-xs text-muted-foreground whitespace-nowrap">{dayjs(submission.updated).fromNow()}</span>
+														</div>
 													</div>
-												) : (
-													<div className="w-10 h-10 rounded border flex items-center justify-center bg-muted shrink-0">
-														<ImageIcon className="w-5 h-5 text-muted-foreground" />
-													</div>
-												)}
-												<div className="flex-1 min-w-0">
-													<div className="font-medium capitalize truncate">{submission.name}</div>
-													<div className="flex items-center gap-2 mt-0.5">
-														<span className="text-xs text-muted-foreground truncate">{displayName}</span>
-														<span className="text-xs text-muted-foreground">&middot;</span>
-														<span className="text-xs text-muted-foreground whitespace-nowrap">{dayjs(submission.updated).fromNow()}</span>
-													</div>
-												</div>
-												<ChevronRight className="h-4 w-4 text-muted-foreground shrink-0" />
+													<ChevronRight className="h-4 w-4 text-muted-foreground shrink-0" />
+												</button>
 											</div>
 										</React.Fragment>
 									)
@@ -744,8 +788,8 @@ export function SubmissionsDataTable({
 													className={cn(
 														"cursor-pointer hover:bg-muted/50 transition-colors",
 														row.getIsExpanded() && "bg-muted/30",
-														row.original.status === "approved" && "bg-green-500/[0.03] hover:bg-green-500/[0.07]",
-														row.original.status === "pending" && row.getIsSelected() && "bg-yellow-500/[0.03]",
+														row.original.status === "approved" && "bg-success/[0.03] hover:bg-success/[0.07]",
+														row.original.status === "pending" && row.getIsSelected() && "bg-warning/[0.03]",
 													)}
 													onClick={(e) => {
 														const isSelectable = row.original.status === "approved" || row.original.status === "pending"

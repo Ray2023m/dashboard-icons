@@ -2,49 +2,74 @@
 
 import confetti from "canvas-confetti"
 import { AnimatePresence, motion } from "framer-motion"
-import { ArrowRight, Check, FileType, Github, Moon, Palette, PaletteIcon, Sun, Type } from "lucide-react"
-import Image from "next/image"
+import { ArrowRight, ExternalLink, FileType, Moon, Palette, PaletteIcon, Sun, Type } from "lucide-react"
 import Link from "next/link"
+import posthog from "posthog-js"
 import type React from "react"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { toast } from "sonner"
 import { IconsGrid } from "@/components/icon-grid"
+import { MagicCardPointerProvider } from "@/components/magicui/magic-card-pointer"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Label } from "@/components/ui/label"
+import { UnoptimizedImage } from "@/components/unoptimized-image"
+import { BASE_URL, EXTERNAL_SOURCES, type ExternalSourceId, REPO_PATH, SIMPLE_ICONS_DISCLAIMER_URL, WEB_URL } from "@/constants"
 import {
-	Select,
-	SelectContent,
-	SelectItem,
-	SelectTrigger,
-	SelectValue,
-} from "@/components/ui/select"
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
-import { BASE_URL, REPO_PATH } from "@/constants"
+	canResolveExternalIconUrl,
+	getExternalIconPreviewUrl,
+	getExternalToneUrlKey,
+	resolveExternalIconUrl,
+} from "@/lib/external-icon-urls"
+import { isIconAssetUrl } from "@/lib/icon-url"
+import {
+	buildIconAltText,
+	getToneDescription,
+	getToneEntries,
+	getToneLabel,
+	type IconImageVariant,
+	type IconTone,
+	TONE_BACKGROUND,
+	TONE_TITLE,
+} from "@/lib/icon-variant-text"
+import type { NativeIconVariant } from "@/lib/icons/files"
+import { customVariantTone } from "@/lib/icons/variants"
+import { variantKind } from "@/lib/submission-variants"
 import { isClipboardAvailable } from "@/lib/svg-color-utils"
-import { formatIconName } from "@/lib/utils"
-import type { AuthorData, Icon, IconFile } from "@/types/icons"
+import { cn, formatIconName } from "@/lib/utils"
+import type { AuthorData, ExternalIcon, Icon } from "@/types/icons"
 import { Carbon } from "./carbon"
-import { IconActions } from "./icon-actions"
+import { CopyIconUrl, IconActions } from "./icon-actions"
 import { IconCustomizerInline } from "./icon-customizer-inline"
 import { MagicCard } from "./magicui/magic-card"
 import { Badge } from "./ui/badge"
+import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "./ui/breadcrumb"
 import { Separator } from "./ui/separator"
 
-type RenderVariantFn = (format: string, iconName: string, theme?: "light" | "dark") => React.ReactNode
+type RenderVariantFn = (format: string, iconName: string, variant: IconImageVariant, variantLabel: string) => React.ReactNode
+
+const COPY_SUPPORTED_FORMATS = new Set(["svg", "png", "webp"])
+
+const TONE_ICON: Record<IconTone, React.ReactNode> = {
+	light: <Sun className="w-4 h-4 text-amber-500" />,
+	dark: <Moon className="w-4 h-4 text-indigo-500" />,
+}
+
+const tileBackground = "bg-primary/15 dark:bg-secondary/10"
+
+function hasNativeFile(nativeFiles: NativeIconVariant[] | undefined, stem: string, format: string) {
+	if (!nativeFiles) return true
+	return !!nativeFiles.find((variant) => variant.stem === stem)?.formats.some((available) => available === format)
+}
 
 type IconVariantsSectionProps = {
 	title: string
 	description: string
 	iconElement: React.ReactNode
-	aavailableFormats: string[]
-	icon: string
-	iconData: Icon
-	handleCopy: (url: string, variantKey: string, event?: React.MouseEvent) => void
-	handleDownload: (event: React.MouseEvent, url: string, filename: string) => Promise<void>
-	copiedVariants: Record<string, boolean>
-	theme?: "light" | "dark"
+	availableFormats: string[]
+	iconName: string
+	variant: IconImageVariant
 	renderVariant: RenderVariantFn
 }
 
@@ -52,13 +77,14 @@ function IconVariantsSection({
 	title,
 	description,
 	iconElement,
-	aavailableFormats,
-	icon,
-	iconData,
-	theme,
+	availableFormats,
+	iconName,
+	variant,
 	renderVariant,
 }: IconVariantsSectionProps) {
-	const iconName = theme && iconData.colors?.[theme] ? iconData.colors[theme] : icon
+	const tiles = availableFormats.map((format) => renderVariant(format, iconName, variant, title))
+	if (tiles.every((tile) => tile === null)) return null
+
 	return (
 		<div>
 			<h3 className="text-lg font-semibold flex items-center gap-2 mb-1">
@@ -66,25 +92,66 @@ function IconVariantsSection({
 				{title}
 			</h3>
 			<p className="text-sm text-muted-foreground mb-4">{description}</p>
-			<div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-				{aavailableFormats.map((format) => renderVariant(format, iconName, theme))}
-			</div>
+			<MagicCardPointerProvider className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">{tiles}</MagicCardPointerProvider>
 		</div>
 	)
 }
 
 type WordmarkSectionProps = {
 	iconData: Icon
-	icon: string
-	aavailableFormats: string[]
-	handleCopy: (url: string, variantKey: string, event?: React.MouseEvent) => void
-	handleDownload: (event: React.MouseEvent, url: string, filename: string) => Promise<void>
-	copiedVariants: Record<string, boolean>
+	availableFormats: string[]
 	renderVariant: RenderVariantFn
 }
 
-function WordmarkSection({ iconData, aavailableFormats, renderVariant }: WordmarkSectionProps) {
+type WordmarkGroup = {
+	key: string
+	label: string
+	heading: React.ReactNode
+	fileName: string
+	variant: IconImageVariant
+}
+
+function WordmarkSection({ iconData, availableFormats, renderVariant }: WordmarkSectionProps) {
 	if (!iconData.wordmark) return null
+
+	const wordmarkGroups: WordmarkGroup[] = []
+	if (iconData.wordmark.default) {
+		wordmarkGroups.push({
+			key: "default",
+			label: "Colour wordmark",
+			heading: (
+				<>
+					<Palette className="w-4 h-4 text-pink-500" />
+					Colour wordmark <span className="font-normal text-muted-foreground">for any background</span>
+				</>
+			),
+			fileName: iconData.wordmark.default,
+			variant: { kind: "wordmark", tone: "default" },
+		})
+	}
+	for (const { tone, fileName } of getToneEntries(iconData.wordmark)) {
+		const label = `${TONE_TITLE[tone]} wordmark`
+		wordmarkGroups.push({
+			key: tone,
+			label,
+			heading: (
+				<>
+					{TONE_ICON[tone]}
+					{label} <span className="font-normal text-muted-foreground">for {TONE_BACKGROUND[tone]}</span>
+				</>
+			),
+			fileName,
+			variant: { kind: "wordmark", tone },
+		})
+	}
+
+	const groups = wordmarkGroups
+		.map((group) => ({
+			...group,
+			tiles: availableFormats.map((format) => renderVariant(format, group.fileName, group.variant, group.label)),
+		}))
+		.filter((group) => group.tiles.some((tile) => tile !== null))
+	if (groups.length === 0) return null
 
 	return (
 		<div>
@@ -92,61 +159,59 @@ function WordmarkSection({ iconData, aavailableFormats, renderVariant }: Wordmar
 				<Type className="w-4 h-4 text-green-500" />
 				Wordmark Variants
 			</h3>
-			<p className="text-sm text-muted-foreground mb-4">Icon variants that include the brand name. Click to copy URL.</p>
+			<p className="text-sm text-muted-foreground mb-4">Icon variants that include the brand name.</p>
 			<div className="space-y-6">
-				{iconData.wordmark.light && (
-					<div>
-						<h4 className="text-md font-medium flex items-center gap-2 mb-3">
-							<Sun className="w-4 h-4 text-amber-500" />
-							Light Theme Wordmark
-						</h4>
-						<div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-							{aavailableFormats.map((format) => {
-								if (!iconData.wordmark?.light) return null
-								return renderVariant(format, iconData.wordmark.light, "light")
-							})}
-						</div>
+				{groups.map((group) => (
+					<div key={group.key}>
+						<h4 className="text-md font-medium flex flex-wrap items-center gap-x-2 gap-y-1 mb-3">{group.heading}</h4>
+						<MagicCardPointerProvider className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+							{group.tiles}
+						</MagicCardPointerProvider>
 					</div>
-				)}
-				{iconData.wordmark.dark && (
-					<div>
-						<h4 className="text-md font-medium flex items-center gap-2 mb-3">
-							<Moon className="w-4 h-4 text-indigo-500" />
-							Dark Theme Wordmark
-						</h4>
-						<div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-							{aavailableFormats.map((format) => {
-								if (!iconData.wordmark?.dark) return null
-								return renderVariant(format, iconData.wordmark.dark, "dark")
-							})}
-						</div>
-					</div>
-				)}
+				))}
 			</div>
 		</div>
 	)
 }
 
+export type RelatedIcon = {
+	name: string
+	data: Icon
+}
+
+export type IconDetailsBreadcrumbItem = {
+	label: string
+	href?: string
+}
+
 export type IconDetailsProps = {
 	icon: string
 	iconData: Icon
+	nativeVariants?: NativeIconVariant[]
 	authorData: AuthorData
-	allIcons: IconFile
+	relatedIcons?: RelatedIcon[]
+	relatedCategories?: string[]
 	status?: string
 	statusDisplayName?: string
 	statusColor?: string
 	rejectionReason?: string
+	externalIcon?: ExternalIcon
+	breadcrumbItems?: IconDetailsBreadcrumbItem[]
 }
 
 export function IconDetails({
 	icon,
 	iconData,
+	nativeVariants,
 	authorData,
-	allIcons,
+	relatedIcons = [],
+	relatedCategories = [],
 	status,
 	statusDisplayName,
 	statusColor,
 	rejectionReason,
+	externalIcon,
+	breadcrumbItems,
 }: IconDetailsProps) {
 	const authorName = authorData.name || authorData.login || ""
 	const _iconColorVariants = iconData.colors
@@ -157,15 +222,25 @@ export function IconDetails({
 		year: "numeric",
 	})
 
+	const isExternalIcon = !!externalIcon
+	const isSimpleIcons = externalIcon?.source === "simpleicons"
+	const externalSourceConfig = externalIcon ? EXTERNAL_SOURCES[externalIcon.source as ExternalSourceId] : undefined
+	const externalPreviewUrl = externalIcon ? getExternalIconPreviewUrl(externalIcon) : null
+	const formatedIconName = externalIcon?.name ?? formatIconName(icon, { capitalize: true, aliases: iconData.aliases })
+
 	type CommunityIconData = Icon & {
 		mainIconUrl?: string
 		assetUrls?: string[]
 	}
 
 	const communityData = iconData as CommunityIconData
-	const isCommunityIcon = !!communityData.mainIconUrl || (typeof iconData.base === "string" && iconData.base.startsWith("http"))
+	const isCommunityIcon = !isExternalIcon && (!!communityData.mainIconUrl || isIconAssetUrl(iconData.base))
 	const mainIconUrl = communityData.mainIconUrl || (isCommunityIcon ? iconData.base : null)
 	const assetUrls = communityData.assetUrls || []
+	const nativeFiles = nativeVariants?.length ? nativeVariants : undefined
+
+	const heroImageUrl = externalPreviewUrl ?? mainIconUrl ?? `${BASE_URL}/${iconData.base}/${icon}.${iconData.base}`
+	const heroFormat = isIconAssetUrl(iconData.base) ? iconData.base.split("?")[0].split(".").pop()?.toLowerCase() : iconData.base
 
 	const shouldShowBaseIcon = () => {
 		if (!iconData.colors) return true
@@ -200,6 +275,10 @@ export function IconDetails({
 	}
 
 	const getAvailableFormats = (): string[] => {
+		if (nativeFiles) return [...new Set(nativeFiles.flatMap((variant) => variant.formats))]
+		if (isExternalIcon && externalIcon) {
+			return (externalIcon.formats ?? []).filter((f) => COPY_SUPPORTED_FORMATS.has(f))
+		}
 		if (isCommunityIcon) {
 			if (assetUrls.length > 0) {
 				const formats = assetUrls
@@ -228,11 +307,8 @@ export function IconDetails({
 	}
 
 	const availableFormats = getAvailableFormats()
-	const [copiedVariants, _setCopiedVariants] = useState<Record<string, boolean>>({})
-	const [copiedUrlKey, setCopiedUrlKey] = useState<string | null>(null)
 	const [copiedImageKey, setCopiedImageKey] = useState<string | null>(null)
 	const [isCustomizerOpen, setIsCustomizerOpen] = useState(false)
-	const [hasGradients, setHasGradients] = useState<boolean | null>(null)
 	const [selectedVariant, setSelectedVariant] = useState<string>("base")
 
 	const launchConfetti = useCallback((originX?: number, originY?: number) => {
@@ -265,36 +341,16 @@ export function IconDetails({
 		}
 	}, [])
 
-	const handleCopyUrl = async (url: string, variantKey: string, event?: React.MouseEvent) => {
-		if (!isClipboardAvailable()) {
-			toast.error("Clipboard not available", {
-				description: "Your browser does not support clipboard operations. Please copy manually.",
-			})
-			return
-		}
-
-		try {
-			await navigator.clipboard.writeText(url)
-			setCopiedUrlKey(variantKey)
-			setTimeout(() => {
-				setCopiedUrlKey(null)
-			}, 2000)
-
-			if (event) {
-				launchConfetti(event.clientX, event.clientY)
-			} else {
-				launchConfetti()
-			}
-
-			toast.success("URL copied", {
-				description: "The icon URL has been copied to your clipboard. Ready to use!",
-			})
-		} catch (error) {
-			console.error("Error copying URL:", error)
-			const errorMessage = error instanceof Error ? error.message : "Unknown error"
-			toast.error("Copy failed", {
-				description: `Could not copy URL: ${errorMessage}`,
-			})
+	const handleUrlCopied = (variantKey: string, event: React.MouseEvent<HTMLButtonElement>) => {
+		posthog.capture("icon_url_copied", {
+			icon_name: icon,
+			variant: variantKey,
+			is_external: isExternalIcon,
+		})
+		if (event.detail > 0) {
+			launchConfetti(event.clientX, event.clientY)
+		} else {
+			launchConfetti()
 		}
 	}
 
@@ -332,6 +388,12 @@ export function IconDetails({
 					launchConfetti()
 				}
 
+				posthog.capture("icon_image_copied", {
+					icon_name: icon,
+					format: "svg",
+					variant: variantKey,
+					is_external: isExternalIcon,
+				})
 				toast.dismiss()
 				toast.success("SVG Markup Copied", {
 					description: "The SVG code has been copied to your clipboard.",
@@ -361,6 +423,12 @@ export function IconDetails({
 					launchConfetti()
 				}
 
+				posthog.capture("icon_image_copied", {
+					icon_name: icon,
+					format,
+					variant: variantKey,
+					is_external: isExternalIcon,
+				})
 				toast.dismiss()
 				toast.success("Image copied", {
 					description: `The ${format.toUpperCase()} image has been copied to your clipboard.`,
@@ -396,7 +464,6 @@ export function IconDetails({
 			const blobUrl = URL.createObjectURL(blob)
 			const link = document.createElement("a")
 			link.href = blobUrl
-			// Sanitize filename
 			const sanitizedFilename = filename
 				.replace(/[^a-z0-9.-]/gi, "-")
 				.replace(/-+/g, "-")
@@ -406,6 +473,13 @@ export function IconDetails({
 			link.click()
 			document.body.removeChild(link)
 			setTimeout(() => URL.revokeObjectURL(blobUrl), 100)
+
+			const format = filename.split(".").pop() || "unknown"
+			posthog.capture("icon_downloaded", {
+				icon_name: icon,
+				format,
+				is_external: isExternalIcon,
+			})
 
 			toast.dismiss()
 			toast.success("Download started", {
@@ -421,115 +495,70 @@ export function IconDetails({
 		}
 	}
 
-	const renderVariant = (format: string, iconName: string, theme?: "light" | "dark") => {
+	const renderVariant = (format: string, iconName: string, variant: IconImageVariant, variantLabel: string) => {
 		let imageUrl: string
 		let githubUrl: string
+		let theme: IconTone | undefined
+		if (variant.kind === "tone") theme = variant.tone
+		if (variant.kind === "wordmark" && variant.tone !== "default") theme = variant.tone
+		if (variant.kind === "custom") theme = customVariantTone(variant.name)
 
-		if (isCommunityIcon && mainIconUrl) {
-			const formatExt = format === "svg" ? "svg" : format === "png" ? "png" : "webp"
-
-			// Try to find a specific asset URL that matches the requested variant filename
-			// This is important because assetUrls contains all variants (base, dark, light)
+		if (isExternalIcon && externalIcon) {
+			let key: string | null = format
+			if (theme) key = getExternalToneUrlKey(externalIcon, format, theme)
+			else if (!externalIcon.formats?.includes(format)) key = null
+			if (!key || !canResolveExternalIconUrl(externalIcon, key)) return null
+			imageUrl = resolveExternalIconUrl(externalIcon, key)
+			githubUrl = ""
+		} else if (isCommunityIcon && mainIconUrl) {
 			let matchingUrl: string | undefined
-
-			if (theme && iconName && iconName !== icon) {
-				// If a theme is specified, iconName holds the specific filename for that variant
-				matchingUrl = assetUrls.find(
-					(url: string) => typeof url === "string" && url.includes(iconName) && url.toLowerCase().endsWith(`.${formatExt}`),
-				)
-			}
-
-			if (!matchingUrl) {
-				// Fallback: find any asset with the matching extension
-				matchingUrl = assetUrls.find((url: string) => typeof url === "string" && url.toLowerCase().endsWith(`.${formatExt}`))
-			}
-
-			const _variantKey = `${format}-${theme || "default"}`
-
-			imageUrl = matchingUrl || mainIconUrl
+			if (variant.kind === "base") matchingUrl = mainIconUrl
+			else matchingUrl = assetUrls.find((url) => new URL(url, WEB_URL).pathname.endsWith(`/${encodeURIComponent(iconName)}`))
+			if (!matchingUrl || !new URL(matchingUrl, WEB_URL).pathname.toLowerCase().endsWith(`.${format}`)) return null
+			imageUrl = matchingUrl
 			githubUrl = ""
 		} else {
+			if (!hasNativeFile(nativeFiles, iconName, format)) return null
 			imageUrl = `${BASE_URL}/${format}/${iconName}.${format}`
 			githubUrl = `${REPO_PATH}/tree/main/${format}/${iconName}.${format}`
 		}
 
-		const variantKey = `${format}-${theme || "default"}`
-		const isCopied = copiedVariants[variantKey] || false
+		const formatLabel = format.toUpperCase()
+		let variantKey = `${format}-${theme || "default"}`
+		if (variant.kind === "wordmark") variantKey = `${format}-wordmark-${variant.tone}`
+		if (variant.kind === "custom") variantKey = `${format}-custom-${variant.name}`
+		const altText = buildIconAltText(formatedIconName, variant, format)
 
 		return (
-			<TooltipProvider key={variantKey} delayDuration={500}>
-				<MagicCard className="p-0 rounded-md">
-					<div className="flex flex-col items-center p-4 transition-all">
-						<Tooltip>
-							<TooltipTrigger asChild>
-								<motion.div
-									className="relative w-28 h-28 mb-3 ring-1 ring-white/5 dark:ring-white/10 bg-primary/15 dark:bg-secondary/10 cursor-pointer rounded-xl overflow-hidden group"
-									whileHover={{ scale: 1.05 }}
-									whileTap={{ scale: 0.95 }}
-									onClick={(e) => handleCopyUrl(imageUrl, variantKey, e)}
-									aria-label={`Copy ${format.toUpperCase()} URL for ${iconName}${theme ? ` (${theme} theme)` : ""}`}
-								>
-									<div className="absolute inset-0 border-2 border-transparent group-hover:border-primary/20 rounded-xl z-10 transition-colors" />
-
-									<motion.div
-										className="absolute inset-0 bg-primary/10 flex items-center justify-center z-20 rounded-xl"
-										initial={{ opacity: 0 }}
-										animate={{ opacity: isCopied ? 1 : 0 }}
-										transition={{ duration: 0.2 }}
-									>
-										<motion.div
-											initial={{ scale: 0.5, opacity: 0 }}
-											animate={{
-												scale: isCopied ? 1 : 0.5,
-												opacity: isCopied ? 1 : 0,
-											}}
-											transition={{
-												type: "spring",
-												stiffness: 300,
-												damping: 20,
-											}}
-										>
-											<Check className="w-8 h-8 text-primary" />
-										</motion.div>
-									</motion.div>
-
-									<Image
-										src={imageUrl}
-										alt={`${iconName} in ${format} format${theme ? ` (${theme} theme)` : ""}`}
-										fill
-										sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw"
-										loading="eager"
-										priority
-										className="object-contain p-4"
-									/>
-								</motion.div>
-							</TooltipTrigger>
-							<TooltipContent>
-								<p>Click to copy direct URL to clipboard</p>
-							</TooltipContent>
-						</Tooltip>
-
-						<p className="text-sm font-medium">{format.toUpperCase()}</p>
-
-						<IconActions
-							imageUrl={imageUrl}
-							githubUrl={githubUrl}
-							iconName={iconName}
-							format={format}
-							variantKey={variantKey}
-							copiedUrlKey={copiedUrlKey}
-							copiedImageKey={copiedImageKey}
-							handleDownload={handleDownload}
-							handleCopyUrl={handleCopyUrl}
-							handleCopyImage={handleCopyImage}
-						/>
-					</div>
-				</MagicCard>
-			</TooltipProvider>
+			<MagicCard key={variantKey} className="p-0 rounded-md">
+				<div className="flex flex-col items-center p-4">
+					<CopyIconUrl
+						key={imageUrl}
+						imageUrl={imageUrl}
+						assetLabel={`${formatedIconName} ${variantLabel} ${formatLabel}`}
+						onCopy={(event) => handleUrlCopied(variantKey, event)}
+					>
+						<span
+							className={cn("flex size-28 items-center justify-center rounded-xl ring-1 ring-white/5 dark:ring-white/10", tileBackground)}
+						>
+							<UnoptimizedImage src={imageUrl} alt={altText} width={88} height={88} className="max-h-full max-w-full object-contain p-4" />
+						</span>
+						<span className="text-sm font-medium">{formatLabel}</span>
+					</CopyIconUrl>
+					<IconActions
+						imageUrl={imageUrl}
+						githubUrl={githubUrl}
+						iconName={iconName}
+						format={format}
+						variantKey={variantKey}
+						copiedImageKey={copiedImageKey}
+						handleDownload={handleDownload}
+						handleCopyImage={handleCopyImage}
+					/>
+				</div>
+			</MagicCard>
 		)
 	}
-
-	const formatedIconName = formatIconName(icon)
 
 	type VariantOption = {
 		value: string
@@ -537,12 +566,25 @@ export function IconDetails({
 		iconName: string
 	}
 
-	const getAvailableSvgVariants = (): VariantOption[] => {
+	const availableVariants = useMemo((): VariantOption[] => {
 		const variants: VariantOption[] = []
+
+		if (isExternalIcon && externalIcon) {
+			if (externalIcon.formats.includes("svg")) {
+				variants.push({ value: "base", label: isSimpleIcons ? "Brand color" : "Base Icon", iconName: externalIcon.slug })
+			}
+			for (const { tone, fileName } of getToneEntries(iconData.colors)) {
+				const key = getExternalToneUrlKey(externalIcon, "svg", tone)
+				if (key && canResolveExternalIconUrl(externalIcon, key)) {
+					variants.push({ value: tone, label: getToneLabel(tone), iconName: fileName })
+				}
+			}
+			return variants
+		}
 
 		if (isCommunityIcon) {
 			const baseSvg = assetUrls.find((url: string) => typeof url === "string" && url.toLowerCase().endsWith(".svg"))
-			if (baseSvg || (mainIconUrl && mainIconUrl.toLowerCase().endsWith(".svg"))) {
+			if (baseSvg || mainIconUrl?.toLowerCase().endsWith(".svg")) {
 				variants.push({
 					value: "base",
 					label: "Base Icon",
@@ -553,15 +595,12 @@ export function IconDetails({
 			const lightVariant = iconData.colors?.light
 			if (lightVariant) {
 				const lightSvg = assetUrls.find(
-					(url: string) =>
-						typeof url === "string" &&
-						url.toLowerCase().endsWith(".svg") &&
-						url.includes(lightVariant),
+					(url: string) => typeof url === "string" && url.toLowerCase().endsWith(".svg") && url.includes(lightVariant),
 				)
 				if (lightSvg) {
 					variants.push({
 						value: "light",
-						label: "Light Variant",
+						label: getToneLabel("light"),
 						iconName: lightVariant,
 					})
 				}
@@ -570,15 +609,12 @@ export function IconDetails({
 			const darkVariant = iconData.colors?.dark
 			if (darkVariant) {
 				const darkSvg = assetUrls.find(
-					(url: string) =>
-						typeof url === "string" &&
-						url.toLowerCase().endsWith(".svg") &&
-						url.includes(darkVariant),
+					(url: string) => typeof url === "string" && url.toLowerCase().endsWith(".svg") && url.includes(darkVariant),
 				)
 				if (darkSvg) {
 					variants.push({
 						value: "dark",
-						label: "Dark Variant",
+						label: getToneLabel("dark"),
 						iconName: darkVariant,
 					})
 				}
@@ -587,15 +623,12 @@ export function IconDetails({
 			const wordmarkLight = iconData.wordmark?.light
 			if (wordmarkLight) {
 				const wordmarkLightSvg = assetUrls.find(
-					(url: string) =>
-						typeof url === "string" &&
-						url.toLowerCase().endsWith(".svg") &&
-						url.includes(wordmarkLight),
+					(url: string) => typeof url === "string" && url.toLowerCase().endsWith(".svg") && url.includes(wordmarkLight),
 				)
 				if (wordmarkLightSvg) {
 					variants.push({
 						value: "wordmark-light",
-						label: "Wordmark Light",
+						label: getToneLabel("light", "wordmark"),
 						iconName: wordmarkLight,
 					})
 				}
@@ -604,21 +637,20 @@ export function IconDetails({
 			const wordmarkDark = iconData.wordmark?.dark
 			if (wordmarkDark) {
 				const wordmarkDarkSvg = assetUrls.find(
-					(url: string) =>
-						typeof url === "string" &&
-						url.toLowerCase().endsWith(".svg") &&
-						url.includes(wordmarkDark),
+					(url: string) => typeof url === "string" && url.toLowerCase().endsWith(".svg") && url.includes(wordmarkDark),
 				)
 				if (wordmarkDarkSvg) {
 					variants.push({
 						value: "wordmark-dark",
-						label: "Wordmark Dark",
+						label: getToneLabel("dark", "wordmark"),
 						iconName: wordmarkDark,
 					})
 				}
 			}
 		} else {
-			if (iconData.base === "svg") {
+			const hasSvg = (stem: string) => iconData.base === "svg" && hasNativeFile(nativeFiles, stem, "svg")
+
+			if (hasSvg(icon)) {
 				variants.push({
 					value: "base",
 					label: "Base Icon",
@@ -626,103 +658,86 @@ export function IconDetails({
 				})
 			}
 
-			if (iconData.colors?.light && iconData.base === "svg") {
+			if (iconData.colors?.light && hasSvg(iconData.colors.light)) {
 				variants.push({
 					value: "light",
-					label: "Light Variant",
+					label: getToneLabel("light"),
 					iconName: iconData.colors.light,
 				})
 			}
 
-			if (iconData.colors?.dark && iconData.base === "svg") {
+			if (iconData.colors?.dark && hasSvg(iconData.colors.dark)) {
 				variants.push({
 					value: "dark",
-					label: "Dark Variant",
+					label: getToneLabel("dark"),
 					iconName: iconData.colors.dark,
 				})
 			}
 
-			if (iconData.wordmark?.light && iconData.base === "svg") {
+			if (iconData.wordmark?.light && hasSvg(iconData.wordmark.light)) {
 				variants.push({
 					value: "wordmark-light",
-					label: "Wordmark Light",
+					label: getToneLabel("light", "wordmark"),
 					iconName: iconData.wordmark.light,
 				})
 			}
 
-			if (iconData.wordmark?.dark && iconData.base === "svg") {
+			if (iconData.wordmark?.dark && hasSvg(iconData.wordmark.dark)) {
 				variants.push({
 					value: "wordmark-dark",
-					label: "Wordmark Dark",
+					label: getToneLabel("dark", "wordmark"),
 					iconName: iconData.wordmark.dark,
 				})
 			}
 		}
 
 		return variants
-	}
+	}, [isExternalIcon, externalIcon, isSimpleIcons, isCommunityIcon, assetUrls, mainIconUrl, icon, iconData, nativeFiles])
 
-	const availableVariants = getAvailableSvgVariants()
+	const getSvgUrl = useCallback(
+		(variantValue?: string): string | null => {
+			const variant = variantValue || selectedVariant
+			const variantOption = availableVariants.find((v) => v.value === variant)
 
-	const getSvgUrl = (variantValue?: string): string | null => {
-		const variant = variantValue || selectedVariant
-		const variantOption = availableVariants.find((v) => v.value === variant)
+			if (!variantOption) {
+				return null
+			}
 
-		if (!variantOption) {
+			if (isExternalIcon && externalIcon) {
+				if (!externalIcon.formats.includes("svg")) return null
+				if (variant === "base") return resolveExternalIconUrl(externalIcon, "svg")
+				if (variant === "light" || variant === "dark") {
+					const key = getExternalToneUrlKey(externalIcon, "svg", variant)
+					if (key && canResolveExternalIconUrl(externalIcon, key)) return resolveExternalIconUrl(externalIcon, key)
+				}
+				return null
+			}
+
+			if (isCommunityIcon) {
+				if (variant === "base") {
+					if (mainIconUrl?.toLowerCase().endsWith(".svg")) {
+						return mainIconUrl
+					}
+					const communitySvgUrl = assetUrls.find((url: string) => typeof url === "string" && url.toLowerCase().endsWith(".svg"))
+					return communitySvgUrl || null
+				}
+
+				const matchingUrl = assetUrls.find(
+					(url: string) => typeof url === "string" && url.toLowerCase().endsWith(".svg") && url.includes(variantOption.iconName),
+				)
+				return matchingUrl || null
+			}
+
+			if (iconData.base === "svg") {
+				return `${BASE_URL}/svg/${variantOption.iconName}.svg`
+			}
+
 			return null
-		}
+		},
+		[selectedVariant, availableVariants, isExternalIcon, externalIcon, isCommunityIcon, mainIconUrl, assetUrls, iconData],
+	)
 
-		if (isCommunityIcon) {
-			if (variant === "base") {
-				if (mainIconUrl && mainIconUrl.toLowerCase().endsWith(".svg")) {
-					return mainIconUrl
-				}
-				const svgUrl = assetUrls.find((url: string) => typeof url === "string" && url.toLowerCase().endsWith(".svg"))
-				return svgUrl || null
-			}
-
-			const matchingUrl = assetUrls.find(
-				(url: string) =>
-					typeof url === "string" &&
-					url.toLowerCase().endsWith(".svg") &&
-					url.includes(variantOption.iconName),
-			)
-			return matchingUrl || null
-		}
-
-		if (iconData.base === "svg") {
-			return `${BASE_URL}/svg/${variantOption.iconName}.svg`
-		}
-
-		return null
-	}
-
-	const svgUrl = useMemo(() => getSvgUrl(selectedVariant), [selectedVariant, availableVariants, isCommunityIcon, mainIconUrl, assetUrls, iconData, icon])
-
-	useEffect(() => {
-		if (!svgUrl) {
-			setHasGradients(null)
-			return
-		}
-
-		const checkForGradients = async () => {
-			try {
-				const response = await fetch(svgUrl)
-				if (!response.ok) {
-					setHasGradients(null)
-					return
-				}
-				const text = await response.text()
-				const hasLinearGradient = /<linearGradient[\s/>]/i.test(text)
-				const hasRadialGradient = /<radialGradient[\s/>]/i.test(text)
-				setHasGradients(hasLinearGradient || hasRadialGradient)
-			} catch {
-				setHasGradients(null)
-			}
-		}
-
-		checkForGradients()
-	}, [svgUrl])
+	const svgUrl = useMemo(() => getSvgUrl(selectedVariant), [selectedVariant, getSvgUrl])
 
 	useEffect(() => {
 		if (availableVariants.length > 0 && !availableVariants.find((v) => v.value === selectedVariant)) {
@@ -730,27 +745,81 @@ export function IconDetails({
 		}
 	}, [availableVariants, selectedVariant])
 
-	const canCustomize = svgUrl !== null && availableFormats.includes("svg") && hasGradients === false && availableVariants.length > 0
+	const canCustomize = svgUrl !== null && availableFormats.includes("svg") && availableVariants.length > 0
 
 	return (
-		<main className="container mx-auto pt-12 pb-14 px-4 sm:px-6 lg:px-8">
+		<div className="container mx-auto pt-12 pb-14 px-4 sm:px-6 lg:px-8">
 			<div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
+				{breadcrumbItems && breadcrumbItems.length > 0 && (
+					<div className="lg:col-span-4">
+						<Breadcrumb className="justify-end">
+							<BreadcrumbList>
+								{breadcrumbItems.flatMap((item, index) => [
+									<BreadcrumbItem key={index}>
+										{item.href ? (
+											<BreadcrumbLink asChild>
+												<Link href={item.href}>{item.label}</Link>
+											</BreadcrumbLink>
+										) : (
+											<BreadcrumbPage>{item.label}</BreadcrumbPage>
+										)}
+									</BreadcrumbItem>,
+									...(index < breadcrumbItems.length - 1 ? [<BreadcrumbSeparator key={`sep-${index}`} />] : []),
+								])}
+							</BreadcrumbList>
+						</Breadcrumb>
+					</div>
+				)}
+				{externalIcon && externalSourceConfig && (
+					<Alert role="note" className="lg:col-span-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+						<div className="min-w-0">
+							<AlertTitle>From the {externalSourceConfig.label} collection</AlertTitle>
+							<AlertDescription>This icon is maintained by {externalSourceConfig.label} and indexed here.</AlertDescription>
+						</div>
+						<div className="flex flex-wrap gap-2 sm:shrink-0">
+							<Button asChild variant="outline" size="sm">
+								<Link href={externalSourceConfig.website} target="_blank" rel="noopener noreferrer">
+									<UnoptimizedImage src={externalSourceConfig.icon} alt="" width={16} height={16} />
+									Browse {externalSourceConfig.label}
+								</Link>
+							</Button>
+							<Button asChild variant="outline" size="sm">
+								<Link href={externalSourceConfig.supportUrl} target="_blank" rel="noopener noreferrer">
+									Support {externalSourceConfig.label}
+									<ExternalLink data-icon="inline-end" />
+								</Link>
+							</Button>
+						</div>
+					</Alert>
+				)}
 				<div className="lg:col-span-1">
-					<Card className="h-full bg-background/50 border shadow-lg">
-						<CardHeader className="pb-4">
+					<Card className="h-full gap-2 bg-background/50 border shadow-lg">
+						<CardHeader className="pb-2">
 							<div className="flex flex-col items-center bg-background">
-								<div className="relative w-32 h-32 rounded-xl ring-1 ring-white/5 dark:ring-white/10 bg-primary/15 dark:bg-secondary/10 overflow-hidden flex items-center justify-center p-3">
-									<Image
-										src={isCommunityIcon && mainIconUrl ? mainIconUrl : `${BASE_URL}/${iconData.base}/${icon}.${iconData.base}`}
-										priority
-										width={96}
-										height={96}
-										placeholder="empty"
-										alt={`High quality ${formatedIconName} icon in ${iconData.base.toUpperCase()} format`}
-										className="w-full h-full object-contain"
-									/>
+								<div className="relative w-full">
+									<div className="relative mx-auto flex aspect-square w-full max-w-md items-center justify-center rounded-xl ring-1 ring-white/5 dark:ring-white/10 bg-primary/15 dark:bg-secondary/10 overflow-hidden p-3">
+										{isSimpleIcons && externalIcon ? (
+											<UnoptimizedImage
+												src={resolveExternalIconUrl(externalIcon, "svg_light")}
+												priority
+												width={96}
+												height={96}
+												alt={buildIconAltText(formatedIconName, { kind: "base" }, "svg")}
+												className="h-full w-full object-contain dark:invert"
+											/>
+										) : (
+											<UnoptimizedImage
+												src={heroImageUrl}
+												priority
+												width={96}
+												height={96}
+												alt={buildIconAltText(formatedIconName, { kind: "base" }, heroFormat)}
+												className="h-full w-full object-contain"
+											/>
+										)}
+									</div>
 								</div>
-								<CardTitle className="text-2xl font-bold capitalize text-center mb-2">
+								<CardTitle className="mt-3 text-3xl font-bold text-center tracking-wide">
 									<h1>{formatedIconName}</h1>
 								</CardTitle>
 							</div>
@@ -839,11 +908,62 @@ export function IconDetails({
 											{iconData.wordmark && " Wordmark variants are also available for enhanced branding options."}
 										</p>
 										<p>
-											Perfect for adding to dashboards, app directories, documentation, or anywhere you need the {formatIconName(icon)}{" "}
-											logo.
+											Perfect for adding to dashboards, app directories, documentation, or anywhere you need the {formatedIconName} logo.
 										</p>
+										{isExternalIcon && externalSourceConfig && <p>External icon provided by {externalSourceConfig.label}.</p>}
 									</div>
 								</div>
+								{isExternalIcon && externalIcon && (
+									<div className="rounded-md border border-border p-3 text-xs text-muted-foreground">
+										<p className="font-medium text-foreground">{externalIcon.attribution}</p>
+										<p className="mt-1">
+											{!isSimpleIcons && externalIcon.license === externalSourceConfig?.license ? "Collection license" : "Artwork license"}:{" "}
+											{externalIcon.license_url && externalIcon.license ? (
+												<Link
+													href={externalIcon.license_url}
+													target="_blank"
+													rel="noopener noreferrer"
+													className="text-primary hover:underline"
+												>
+													{externalIcon.license}
+												</Link>
+											) : externalIcon.license ? (
+												externalIcon.license
+											) : externalIcon.source === "simpleicons" ? (
+												<Link
+													href={SIMPLE_ICONS_DISCLAIMER_URL}
+													target="_blank"
+													rel="noopener noreferrer"
+													className="text-primary hover:underline"
+												>
+													Not specified by Simple Icons
+												</Link>
+											) : (
+												"Not specified"
+											)}
+										</p>
+										{isSimpleIcons && externalSourceConfig && (
+											<>
+												<p className="mt-1">
+													Simple Icons collection:{" "}
+													<Link
+														href={externalSourceConfig.licenseUrl}
+														target="_blank"
+														rel="noopener noreferrer"
+														className="text-primary hover:underline"
+													>
+														{externalSourceConfig.license}
+													</Link>
+												</p>
+												<p className="mt-2">The collection license does not cover every icon. Artwork rights may differ.</p>
+												<p className="mt-2">
+													Brand names and marks remain subject to their owners&apos; trademark and usage terms. Check the source and brand
+													guidelines before use.
+												</p>
+											</>
+										)}
+									</div>
+								)}
 							</div>
 						</CardContent>
 					</Card>
@@ -855,68 +975,50 @@ export function IconDetails({
 							<CardTitle>
 								<h2>Icon variants</h2>
 							</CardTitle>
-							<CardDescription>Click on any icon to copy its URL to your clipboard</CardDescription>
 						</CardHeader>
 						<CardContent>
 							<div className="space-y-10">
 								{shouldShowBaseIcon() && (
 									<IconVariantsSection
-										title="Base Icon"
-										description="Original icon version"
+										title={isSimpleIcons ? "Brand color" : "Base Icon"}
+										description={isSimpleIcons ? "Official brand color" : "Original icon version"}
 										iconElement={<FileType className="w-4 h-4 text-blue-500" />}
-										aavailableFormats={availableFormats}
-										icon={icon}
-										iconData={iconData}
-										handleCopy={handleCopyUrl}
-										handleDownload={handleDownload}
-										copiedVariants={copiedVariants}
+										availableFormats={availableFormats}
+										iconName={icon}
+										variant={{ kind: "base" }}
 										renderVariant={renderVariant}
 									/>
 								)}
 
-								{iconData.colors?.light && (
+								{getToneEntries(iconData.colors).map(({ tone, fileName }) => (
 									<IconVariantsSection
-										title="Light theme"
-										description="Icon variants optimized for light backgrounds (typically darker icon colors)"
-										iconElement={<Sun className="w-4 h-4 text-amber-500" />}
-										aavailableFormats={availableFormats}
-										icon={icon}
-										theme="light"
-										iconData={iconData}
-										handleCopy={handleCopyUrl}
-										handleDownload={handleDownload}
-										copiedVariants={copiedVariants}
+										key={tone}
+										title={TONE_TITLE[tone]}
+										description={getToneDescription(tone, externalSourceConfig?.monochromeTones ?? false)}
+										iconElement={TONE_ICON[tone]}
+										availableFormats={availableFormats}
+										iconName={fileName}
+										variant={{ kind: "tone", tone, monochrome: externalSourceConfig?.monochromeTones ?? false }}
 										renderVariant={renderVariant}
 									/>
-								)}
-
-								{iconData.colors?.dark && (
-									<IconVariantsSection
-										title="Dark theme"
-										description="Icon variants optimized for dark backgrounds (typically lighter icon colors)"
-										iconElement={<Moon className="w-4 h-4 text-indigo-500" />}
-										aavailableFormats={availableFormats}
-										icon={icon}
-										theme="dark"
-										iconData={iconData}
-										handleCopy={handleCopyUrl}
-										handleDownload={handleDownload}
-										copiedVariants={copiedVariants}
-										renderVariant={renderVariant}
-									/>
-								)}
+								))}
 
 								{iconData.wordmark && (
-									<WordmarkSection
-										iconData={iconData}
-										icon={icon}
-										aavailableFormats={availableFormats}
-										handleCopy={handleCopyUrl}
-										handleDownload={handleDownload}
-										copiedVariants={copiedVariants}
+									<WordmarkSection iconData={iconData} availableFormats={availableFormats} renderVariant={renderVariant} />
+								)}
+
+								{Object.entries(iconData.variants ?? {}).map(([name, fileName]) => (
+									<IconVariantsSection
+										key={`custom-${name}`}
+										title={name}
+										description={`${variantKind(`custom:${name}`).description}.`}
+										iconElement={<FileType className="w-4 h-4 text-blue-500" />}
+										availableFormats={availableFormats}
+										iconName={fileName}
+										variant={{ kind: "custom", name }}
 										renderVariant={renderVariant}
 									/>
-								)}
+								))}
 							</div>
 						</CardContent>
 					</Card>
@@ -961,7 +1063,7 @@ export function IconDetails({
 									</div>
 								</div>
 
-								{iconData.colors && (
+								{iconData.colors && !isSimpleIcons && (
 									<div className="">
 										<h3 className="text-sm font-semibold text-muted-foreground mb-2">Color variants</h3>
 										<div className="space-y-2">
@@ -969,7 +1071,7 @@ export function IconDetails({
 												<div key={theme} className="flex items-center gap-2">
 													<PaletteIcon className="w-4 h-4 text-purple-500" />
 													<span className="capitalize font-medium text-sm">{theme}:</span>
-													<code className=" border border-border px-2 py-0.5 rounded-lg text-xs">{variant}</code>
+													<code className="border border-border px-2 py-0.5 rounded-lg text-xs">{variant}</code>
 												</div>
 											))}
 										</div>
@@ -998,15 +1100,25 @@ export function IconDetails({
 									</div>
 								)}
 
-								{!isCommunityIcon && (
-									<div className="">
+								{isExternalIcon && externalIcon && externalSourceConfig && (
+									<div className="space-y-2">
 										<h3 className="text-sm font-semibold text-muted-foreground mb-2">Source</h3>
-										<Button variant="outline" className="w-full" asChild>
-											<Link href={`${REPO_PATH}/blob/main/meta/${icon}.json`} target="_blank" rel="noopener noreferrer">
-												<Github className="w-4 h-4 mr-2" />
-												View on GitHub
+										<Button variant="outline" className="w-full gap-2" asChild>
+											<Link href={externalIcon.source_url} target="_blank" rel="noopener noreferrer">
+												<UnoptimizedImage src={externalSourceConfig.icon} alt="" width={16} height={16} className="shrink-0" />
+												{externalIcon.source === "simpleicons" ? "View original source" : `View on ${externalSourceConfig.label}`}
+												<ExternalLink className="w-4 h-4 ml-auto" />
 											</Link>
 										</Button>
+										{externalIcon.guidelines_url && (
+											<Button variant="outline" className="w-full gap-2" asChild>
+												<Link href={externalIcon.guidelines_url} target="_blank" rel="noopener noreferrer">
+													<FileType className="w-4 h-4" />
+													Read brand guidelines
+													<ExternalLink className="w-4 h-4 ml-auto" />
+												</Link>
+											</Button>
+										)}
 									</div>
 								)}
 
@@ -1037,12 +1149,6 @@ export function IconDetails({
 														<Palette className="w-4 h-4 mr-2" />
 														Customize Icon
 													</Button>
-													<Badge
-														variant="default"
-														className="absolute -top-2 -right-2 h-5 px-1.5 text-[10px] font-bold bg-primary text-primary-foreground shadow-md"
-													>
-														NEW
-													</Badge>
 												</motion.div>
 											)}
 										</AnimatePresence>
@@ -1054,63 +1160,38 @@ export function IconDetails({
 					</Card>
 				</div>
 			</div>
-			{iconData.categories &&
-				iconData.categories.length > 0 &&
-				(() => {
-					const MAX_RELATED_ICONS = 16
-					const currentCategories = iconData.categories || []
-
-					const relatedIconsWithScore = Object.entries(allIcons)
-						.map(([name, data]) => {
-							if (name === icon) return null // Exclude the current icon
-
-							const otherCategories = data.categories || []
-							const commonCategories = currentCategories.filter((cat) => otherCategories.includes(cat))
-							const score = commonCategories.length
-
-							return score > 0 ? { name, data, score } : null
-						})
-						.filter((item): item is { name: string; data: Icon; score: number } => item !== null) // Type guard
-						.sort((a, b) => b.score - a.score) // Sort by score DESC
-
-					const topRelatedIcons = relatedIconsWithScore.slice(0, MAX_RELATED_ICONS)
-
-					const viewMoreUrl = `/icons?${currentCategories.map((cat) => `category=${encodeURIComponent(cat)}`).join("&")}`
-
-					if (topRelatedIcons.length === 0) return null
-
-					return (
-						<section className="container mx-auto mt-12" aria-labelledby="related-icons-title">
-							<Card className="bg-background/50 border shadow-lg">
-								<CardHeader>
-									<CardTitle>
-										<h2 id="related-icons-title">Related Icons</h2>
-									</CardTitle>
-									<CardDescription>
-										Other icons from {currentCategories.map((cat) => cat.replace(/-/g, " ")).join(", ")} categories
-									</CardDescription>
-								</CardHeader>
-								<CardContent>
-									<IconsGrid filteredIcons={topRelatedIcons} matchedAliases={{}} />
-									{relatedIconsWithScore.length > MAX_RELATED_ICONS && (
-										<div className="mt-6 text-center">
-											<Button
-												asChild
-												variant="link"
-												className="text-muted-foreground hover:text-primary transition-colors duration-200 hover:no-underline"
-											>
-												<Link href={viewMoreUrl} className="no-underline">
-													View all related icons
-													<ArrowRight className="ml-2 h-4 w-4" />
-												</Link>
-											</Button>
-										</div>
-									)}
-								</CardContent>
-							</Card>
-						</section>
-					)
-				})()}
-		</main>
+			{relatedIcons.length > 0 && (
+				<section className="container mx-auto mt-12" aria-labelledby="related-icons-title">
+					<Card className="bg-background/50 border shadow-lg">
+						<CardHeader>
+							<CardTitle>
+								<h2 id="related-icons-title">Related Icons</h2>
+							</CardTitle>
+							<CardDescription>
+								Other icons from {relatedCategories.map((cat) => cat.replace(/-/g, " ")).join(", ")} categories
+							</CardDescription>
+						</CardHeader>
+						<CardContent>
+							<IconsGrid filteredIcons={relatedIcons} matchedAliases={{}} />
+							<div className="mt-6 text-center">
+								<Button
+									asChild
+									variant="link"
+									className="text-muted-foreground hover:text-primary transition-colors duration-200 hover:no-underline"
+								>
+									<Link
+										href={`/icons?${relatedCategories.map((cat) => `category=${encodeURIComponent(cat)}`).join("&")}`}
+										className="no-underline"
+									>
+										View all related icons
+										<ArrowRight className="ml-2 h-4 w-4" />
+									</Link>
+								</Button>
+							</div>
+						</CardContent>
+					</Card>
+				</section>
+			)}
+		</div>
 	)
 }

@@ -1,11 +1,10 @@
 "use client"
 
-import { Check, Copy, Globe2, Search, Sparkles } from "lucide-react"
+import { Check, Copy, Globe2, Search } from "lucide-react"
 import { useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
-import { RainbowButton } from "@/components/ui/rainbow-button"
 import { Separator } from "@/components/ui/separator"
 import { cn } from "@/lib/utils"
 
@@ -70,11 +69,11 @@ export function AddToSearchBarButton({ size = "default", className }: { size?: "
 	return (
 		<Dialog>
 			<DialogTrigger asChild>
-				<RainbowButton variant="outline" size={size} className={cn("shadow-sm", className)}>
+				<Button variant="outline" size={size} className={cn("shadow-sm cursor-pointer", className)}>
 					<Search className="h-4 w-4" />
-					<span className="hidden sm:inline text-foreground transition-all duration-300 group-hover:scale-105">Search icons directly from your browser</span>
+					<span className="hidden sm:inline text-foreground transition-all duration-300 group-hover:scale-105">Search from browser</span>
 					<span className="sm:hidden">Browser search</span>
-				</RainbowButton>
+				</Button>
 			</DialogTrigger>
 
 			<DialogContent className="sm:max-w-5xl">

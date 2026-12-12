@@ -1,0 +1,204 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { clearMetadataCacheForTests, getAllIcons, warmMetadataCache } from "@/lib/icons/service"
+
+const MOCK_METADATA = {
+	plex: {
+		base: "svg",
+		aliases: ["Plex Media Server"],
+		categories: ["Media-Servers"],
+		update: { timestamp: "2024-01-01T00:00:00Z", author: { id: 1, name: "test" } },
+	},
+	docker: {
+		base: "svg",
+		aliases: [],
+		categories: [],
+		update: { timestamp: "2024-01-01T00:00:00Z", author: { id: 1, name: "test" } },
+	},
+	dagster: {
+		base: "svg",
+		aliases: [],
+		categories: [],
+		colors: { light: "dagster-light", dark: "dagster-dark" },
+		update: { timestamp: "2024-01-01T00:00:00Z", author: { id: 1, name: "test" } },
+	},
+}
+
+vi.mock("next/cache", () => ({
+	unstable_cache: (fn: () => Promise<unknown>) => fn,
+}))
+
+const readFileMock = vi.hoisted(() => vi.fn())
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs/promises")>()
+	return {
+		...actual,
+		readFile: readFileMock,
+		default: {
+			...actual,
+			readFile: readFileMock,
+		},
+	}
+})
+
+beforeEach(() => {
+	clearMetadataCacheForTests()
+	vi.stubGlobal(
+		"fetch",
+		vi.fn().mockResolvedValue({
+			ok: true,
+			status: 200,
+			headers: new Headers({ etag: '"abc"' }),
+			json: async () => MOCK_METADATA,
+		}),
+	)
+	delete process.env.DASHBOARD_ICONS_METADATA_PATH
+})
+
+afterEach(() => {
+	vi.unstubAllGlobals()
+	vi.unstubAllEnvs()
+	readFileMock.mockReset()
+})
+
+describe("metadata loading", () => {
+	it("shares one expired-cache refresh across concurrent requests", async () => {
+		await getAllIcons()
+		const cached = globalThis.__dashboardIconsMetadata
+		expect(cached).toBeDefined()
+		if (!cached) throw new Error("Metadata cache was not initialized")
+		cached.loadedAt = 0
+		let finish: ((response: Response) => void) | undefined
+		vi.mocked(fetch).mockImplementationOnce(
+			() =>
+				new Promise<Response>((resolve) => {
+					finish = resolve
+				}),
+		)
+		const requests = [getAllIcons(), getAllIcons(), getAllIcons()]
+		expect(fetch).toHaveBeenCalledTimes(2)
+		const updated = { ...MOCK_METADATA, newicon: MOCK_METADATA.docker }
+		expect(finish).toBeTypeOf("function")
+		if (!finish) throw new Error("Metadata refresh did not start")
+		finish({ ok: true, status: 200, headers: new Headers(), json: async () => updated } as Response)
+		expect(await Promise.all(requests)).toEqual([updated, updated, updated])
+		expect(globalThis.__dashboardIconsMetadataPending).toBeUndefined()
+	})
+
+	it("serves stale data after a failed refresh and retries after the backoff", async () => {
+		await getAllIcons()
+		const cached = globalThis.__dashboardIconsMetadata
+		expect(cached).toBeDefined()
+		if (!cached) throw new Error("Metadata cache was not initialized")
+		cached.loadedAt = 0
+		vi.mocked(fetch).mockRejectedValueOnce(new Error("Upstream offline"))
+		expect(await getAllIcons()).toEqual(MOCK_METADATA)
+		expect(cached.loadedAt).toBe(0)
+		expect(globalThis.__dashboardIconsMetadataPending).toBeUndefined()
+		expect(await getAllIcons()).toEqual(MOCK_METADATA)
+		expect(fetch).toHaveBeenCalledTimes(2)
+		cached.retryAfter = 0
+		const updated = { ...MOCK_METADATA, recovered: MOCK_METADATA.docker }
+		vi.mocked(fetch).mockResolvedValueOnce({ ok: true, status: 200, headers: new Headers(), json: async () => updated } as Response)
+		expect(await getAllIcons()).toEqual(updated)
+		expect(fetch).toHaveBeenCalledTimes(3)
+	})
+
+	it("clears a failed cold load so a later request can retry", async () => {
+		vi.mocked(fetch).mockRejectedValueOnce(new Error("Upstream offline"))
+		await expect(getAllIcons()).rejects.toThrow("Upstream offline")
+		expect(globalThis.__dashboardIconsMetadataPending).toBeUndefined()
+		expect(await getAllIcons()).toEqual(MOCK_METADATA)
+		expect(fetch).toHaveBeenCalledTimes(2)
+	})
+
+	it("uses in-memory cache on subsequent calls", async () => {
+		const fetchMock = vi.mocked(fetch)
+		await getAllIcons()
+		await getAllIcons()
+		expect(fetchMock).toHaveBeenCalledTimes(1)
+	})
+
+	it("throws when remote metadata fetch fails", async () => {
+		vi.mocked(fetch).mockResolvedValueOnce({
+			ok: false,
+			status: 500,
+			headers: new Headers(),
+			json: async () => ({}),
+		} as Response)
+		await expect(getAllIcons()).rejects.toThrow("Failed to fetch metadata")
+	})
+
+	it("loads metadata from local path in development", async () => {
+		process.env.DASHBOARD_ICONS_METADATA_PATH = "/tmp/metadata.json"
+		readFileMock.mockResolvedValueOnce(JSON.stringify(MOCK_METADATA))
+		clearMetadataCacheForTests()
+		const data = await getAllIcons()
+		expect(data).toEqual(MOCK_METADATA)
+	})
+
+	it("rejects local metadata path in production", async () => {
+		vi.stubEnv("NODE_ENV", "production")
+		process.env.DASHBOARD_ICONS_METADATA_PATH = "/tmp/metadata.json"
+		await expect(getAllIcons()).rejects.toThrow("not allowed in production")
+	})
+
+	it("warms metadata cache", async () => {
+		await warmMetadataCache()
+		expect(globalThis.__dashboardIconsMetadata?.data).toEqual(MOCK_METADATA)
+	})
+
+	it("sends If-None-Match when etag exists", async () => {
+		await getAllIcons()
+		const cached = globalThis.__dashboardIconsMetadata
+		expect(cached).toBeDefined()
+		if (cached) cached.loadedAt = 0
+		vi.mocked(fetch).mockResolvedValueOnce({
+			ok: true,
+			status: 200,
+			headers: new Headers({ etag: '"next"' }),
+			json: async () => MOCK_METADATA,
+		} as Response)
+		await getAllIcons()
+		const headers = vi.mocked(fetch).mock.calls.at(-1)?.[1]?.headers as Record<string, string>
+		expect(headers["If-None-Match"]).toBe('"abc"')
+	})
+
+	it("reuses cached metadata on 304 responses", async () => {
+		await getAllIcons()
+		const cached = globalThis.__dashboardIconsMetadata
+		expect(cached).toBeDefined()
+		if (cached) cached.loadedAt = 0
+		vi.mocked(fetch).mockResolvedValueOnce({ status: 304, ok: false, headers: new Headers() } as Response)
+		const data = await getAllIcons()
+		expect(data).toEqual(MOCK_METADATA)
+	})
+
+	it("retries an unexpected 304 without a cached body", async () => {
+		clearMetadataCacheForTests()
+		vi.mocked(fetch)
+			.mockResolvedValueOnce({ status: 304, ok: false, headers: new Headers() } as Response)
+			.mockResolvedValueOnce({
+				ok: true,
+				status: 200,
+				headers: new Headers({ etag: '"retry"' }),
+				json: async () => MOCK_METADATA,
+			} as Response)
+		expect(await getAllIcons()).toEqual(MOCK_METADATA)
+		expect(vi.mocked(fetch)).toHaveBeenCalledTimes(2)
+		const retryHeaders = vi.mocked(fetch).mock.calls[1]?.[1]?.headers as Record<string, string>
+		expect(retryHeaders["If-None-Match"]).toBeUndefined()
+	})
+
+	it("loads metadata when response has no etag", async () => {
+		clearMetadataCacheForTests()
+		vi.mocked(fetch).mockResolvedValueOnce({
+			ok: true,
+			status: 200,
+			headers: new Headers(),
+			json: async () => MOCK_METADATA,
+		} as Response)
+		await getAllIcons()
+		expect(vi.mocked(fetch)).toHaveBeenCalled()
+	})
+})

@@ -1,8 +1,14 @@
 import { AlertTriangle, ArrowLeft } from "lucide-react"
+import type { Metadata } from "next"
 import Link from "next/link"
 import { Button } from "@/components/ui/button"
 
-export default function NotFound({ error }: { error: Error & { digest?: string } }) {
+export const metadata: Metadata = {
+	title: "Page Not Found",
+	robots: { index: false, follow: true },
+}
+
+export default function NotFound() {
 	return (
 		<div className="py-16 flex items-center justify-center">
 			<div className="text-center space-y-8 max-w-2xl mx-auto">
